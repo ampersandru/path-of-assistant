@@ -136,7 +136,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="PoE 2 Live Build & Wiki Assistant API",
-    version="1.12.1",
+    version="1.13.0",
     lifespan=lifespan,
 )
 
@@ -1105,6 +1105,10 @@ def _chat_build_with_snapshot(loaded_build: dict | None, session: dict | None) -
     build = {k: v for k, v in loaded_build.items() if k not in ("pob_xml_path", "pob_skill_details")}
     if stored and stored.get("url") == loaded_build.get("url"):
         build = _overlay_build_from_session(build, stored)
+        # Some passives are different ones for each class: without it the model reads the other class's
+        for key in ("class_name", "ascendancy"):
+            if not build.get(key) and stored.get(key):
+                build[key] = stored[key]
     if stored.get("pob_xml_path") and stored.get("url") == loaded_build.get("url"):
         build["pob_xml_path"] = stored["pob_xml_path"]
         # Which skill the DPS is for comes with the snapshot, not from what the tab had open

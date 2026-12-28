@@ -434,8 +434,11 @@ export default function ChatInterface() {
   const [chatShare, setChatShare] = useState(DEFAULT_CHAT_SHARE);
   const isChatBelow = chatBelow && buildStageOpen;
   const stageFit = useStageFit(isChatBelow);
-  // The skill cards need the whole width, so there the stats stay on top
-  const statsBeside = stageFit.wide && workspaceTab === "equipment";
+  // The skill cards need the whole width, so there the stats stay on top.
+  // (a build without PoB2 stats has nothing to put there).
+  const pobStats = loadedBuild?.pob_stats;
+  const hasStats = Boolean(pobStats?.offence || pobStats?.defence || pobStats?.resistances);
+  const statsBeside = stageFit.wide && workspaceTab === "equipment" && hasStats;
 
   useEffect(() => {
     try {
@@ -1099,6 +1102,9 @@ export default function ChatInterface() {
         ? {
             title: loadedBuild.title,
             url: loadedBuild.url,
+            // As on the tree tab: some passives are different ones for each class
+            class_name: treeClass,
+            ascendancy: treeAscendancy,
             tags: loadedBuild.tags,
             guide_notes: loadedBuild.guide_notes,
             pob_stats: loadedBuild.pob_stats,
