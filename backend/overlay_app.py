@@ -745,7 +745,24 @@ class OverlayController:
             _save_anchor(POSITIONS_PATH, self._anchor)
             logger.info("Remembered overlay anchor %s (dragged in %s mode)", self._anchor, self._mode)
 
-    def _apply_win32_geometry(self, mode: str, *, activate: bool = False) -> None:
+    def _show_window(self) -> None:
+        """Show the hidden window without taking keyboard and mouse from the game (pywebview's show() activates it)."""
+        hwnd = self._ensure_hwnd()
+        if hwnd:
+            _user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE)
+        else:
+            self.window.show()
+
+    def _return_focus_to_game(self) -> None:
+        """A click in the overlay takes keyboard and mouse from the game: give them back once it is closed."""
+        hwnd = self._ensure_hwnd()
+        if not hwnd or _user32.GetForegroundWindow() != hwnd:
+            return
+        game = _find_window_hwnd(GAME_WINDOW_TITLE)
+        if game:
+            _user32.SetForegroundWindow(game)
+
+    def _apply_win32_geometry(self, mode: str) -> None:
         if not IS_WINDOWS:
             return
         hwnd = self._ensure_hwnd()
@@ -756,17 +773,13 @@ class OverlayController:
             saved = _origin_from_anchor(self._anchor, (w, h)) if self._anchor else None
             work = _monitor_work_area_at(saved[0] + w // 2, saved[1] + 8) if saved else None
             x, y = _resolve_position(saved, (w, h), work, (dx, dy))
-            flags = SWP_SHOWWINDOW | SWP_FRAMECHANGED
-            if not activate:
-                flags |= SWP_NOACTIVATE
+            flags = SWP_SHOWWINDOW | SWP_FRAMECHANGED | SWP_NOACTIVATE
             ok = _user32.SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, flags)
             if not ok:
                 logger.warning("SetWindowPos geometry failed (err=%s)", ctypes.get_last_error())
             self._last_applied = (x, y)
-        if activate:
-            _user32.SetForegroundWindow(hwnd)
 
-    def set_mode(self, mode: str, *, activate: bool = False) -> dict[str, Any]:
+    def set_mode(self, mode: str) -> dict[str, Any]:
         if mode not in MODE_GEOMETRY:
             mode = "mini"
         # Save where the user left the current mode before it is resized/moved for the next one
@@ -786,10 +799,12 @@ class OverlayController:
                 if not self._visible or self._hidden_by_focus:
                     self._visible = True
                     self._hidden_by_focus = False
-                    self.window.show()
+                    self._show_window()
                 if IS_WINDOWS and self._ensure_hwnd():
                     self._apply_win32_styles(ensure_visible=True)
-                    self._apply_win32_geometry(mode, activate=activate)
+                    self._apply_win32_geometry(mode)
+                    if mode == "mini":
+                        self._return_focus_to_game()
                 else:
                     x, y, w, h = self._anchor_geometry(mode, physical=False)
                     self.window.resize(w, h)
@@ -818,7 +833,7 @@ class OverlayController:
         if self._click_through and self.window is not None:
             try:
                 if IS_WINDOWS and self._ensure_hwnd():
-                    self._apply_win32_geometry("mini", activate=False)
+                    self._apply_win32_geometry("mini")
                 else:
                     x, y, w, h = self._anchor_geometry("mini", physical=False)
                     self.window.resize(w, h)
@@ -839,7 +854,7 @@ class OverlayController:
             if not self._auto_hide_outside_poe2 and self._hidden_by_focus:
                 self._hidden_by_focus = False
                 if self.window is not None and self._visible:
-                    self.window.show()
+                    self._show_window()
                     self._apply_win32_styles(ensure_visible=True)
         return {"auto_hide_outside_poe2": self._auto_hide_outside_poe2}
 
@@ -855,7 +870,7 @@ class OverlayController:
         if not resp:
             return {"ok": False, "reason": "Backend comparison request failed."}
         if self._mode == "mini":
-            self.set_mode("compare", activate=False)
+            self.set_mode("compare")
         return {"ok": True, "result": resp}
 
     def toggle_visible(self) -> dict[str, Any]:
@@ -866,7 +881,7 @@ class OverlayController:
         if self.window is not None:
             try:
                 if self._visible:
-                    self.window.show()
+                    self._show_window()
                     self._apply_win32_styles(ensure_visible=True)
                 else:
                     self.window.hide()
@@ -959,7 +974,7 @@ class OverlayController:
             hwnd = self._ensure_hwnd()
             if hwnd:
                 self._apply_win32_styles(ensure_visible=True)
-                self._apply_win32_geometry(self._mode, activate=False)
+                self._apply_win32_geometry(self._mode)
                 logger.info("Overlay HWND ready: %s (mode=%s, dpi_scale=%.2f)", hwnd, self._mode, self._get_dpi_scale())
                 self._sync_preferences_from_server()
                 return
@@ -1010,7 +1025,7 @@ class OverlayController:
                     logger.info("Hotkey pressed: id=%d (current mode=%s)", hk_id, self._mode)
                     if hk_id == HOTKEY_TOGGLE_DRAWER:
                         next_mode = "mini" if self._mode == "drawer" else "drawer"
-                        self.set_mode(next_mode, activate=(next_mode == "drawer"))
+                        self.set_mode(next_mode)
                         self._dispatch_ui_command("toggle_drawer", {"mode": next_mode})
                 else:
                     time.sleep(0.05)
@@ -1036,7 +1051,7 @@ class OverlayController:
                     timeout=5.0,
                 )
                 if resp and self._mode == "mini":
-                    self.set_mode("compare", activate=False)
+                    self.set_mode("compare")
             except Exception as exc:
                 logger.debug("Clipboard compare failed: %s", exc)
 
@@ -1071,7 +1086,7 @@ class OverlayController:
                     is_poe_or_self = _foreground_is_game_or_overlay()
                     if is_poe_or_self and self._hidden_by_focus:
                         self._hidden_by_focus = False
-                        self.window.show()
+                        self._show_window()
                         self._apply_win32_styles(ensure_visible=True)
                     elif not is_poe_or_self and not self._hidden_by_focus:
                         self._hidden_by_focus = True
@@ -1105,7 +1120,7 @@ class OverlayBridge:
         self._c = controller
 
     def set_mode(self, mode: str) -> dict[str, Any]:
-        return self._c.set_mode(mode, activate=(mode == "drawer"))
+        return self._c.set_mode(mode)
 
     def set_opacity(self, opacity: float) -> dict[str, Any]:
         return self._c.set_opacity(opacity)
