@@ -4,8 +4,9 @@
 
 # Path of Assistant
 
-**The AI chatbot for Path of Exile 2 that knows your build. Import it from Path of Building 2 and ask anything.**
-100% ToS-safe · Zero paid LLM API keys · Powered by 9 local AI CLIs + deterministic PoE 2 engines.
+**Ask anything about Path of Exile 2. The AI knows the game, and your build too.**
+Mechanics, skills, items, crafting, bosses, or what to upgrade next.<br />
+Free and open source · Windows, macOS and Linux · 10 languages
 
 <p>
   <a href="https://github.com/ariftahab/path-of-assistant/releases/latest"><img src="https://img.shields.io/github/v/release/ariftahab/path-of-assistant?style=flat-square&color=9a2c2c&labelColor=161113&label=release" alt="Latest release" /></a>
@@ -41,9 +42,22 @@
   <img src="docs/assets/screen-equipment.png" alt="Path of Assistant workspace showing Equipment Paperdoll with rune sockets, 3-card PoB2 summary, and AI build chat" width="920" />
 </a>
 
-<sub><em>Equipment Paperdoll with visual rune sockets, live 3-card PoB2 summary (Offence / Defence / Resistances with Act penalties), and grounded AI build chat.</em></sub>
+<sub><em>Your gear, your Path of Building 2 stats and an AI chat that sees both.</em></sub>
 
 </div>
+
+## What It Does
+
+- **Ask anything about the game:** how a mechanic works, what a unique does, how to craft an item. The chat looks it up on the PoE 2 wiki, no build needed
+- **Ask about your own build:** import it from Path of Building 2 and the chat knows your gear, gems, passive tree and stats
+- **Item compare in game:** press Ctrl+C on an item and see your DPS and defences before and after
+- **Upgrade finder:** your weakest slots, and the mods that add the most to your build
+- **Support gems, runes and passives:** Path of Building 2 tests them before you spend anything
+- **Stash screenshots:** drop one in the chat; currency, runes, essences and gems are named with their stack sizes
+- **Trade search:** describe the item you want and open the official trade site with the filters set
+- **MCP server:** the PoE 2 tools for Claude, Cursor, Codex and other AI clients
+
+Character numbers are calculated by your own Path of Building 2, not guessed by the AI. The app never reads game memory and never sends inputs to the game. For the AI chat, a free Google account, an API key or a local model is enough.
 
 ---
 
