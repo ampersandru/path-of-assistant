@@ -97,6 +97,7 @@ from app.updater import (
     schedule_update_on_close,
     trigger_restart,
 )
+from app.short_links import forget_old_links
 from app.weighted_trade import slot_trade_link
 
 logging.basicConfig(level=logging.INFO)
@@ -119,6 +120,7 @@ async def lifespan(_app: FastAPI):
     apply_saved_cli_choices()
     clear_restart_flag()
     overlay_hub.poll_client_log()
+    forget_old_links()
     poll_task = asyncio.create_task(_client_log_poll_loop())
     try:
         yield
@@ -136,7 +138,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="PoE 2 Live Build & Wiki Assistant API",
-    version="1.13.0",
+    version="1.13.1",
     lifespan=lifespan,
 )
 
