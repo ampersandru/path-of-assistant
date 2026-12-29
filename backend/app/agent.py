@@ -23,7 +23,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from app import build_mechanics, short_links, stash_reader
 from app.app_settings import ui_language
-from app.cli_api_keys import api_key_args, api_key_env
+from app.cli_api_keys import api_key_args, api_key_env, saved_api_keys
 from app.cli_models import find_substitute, usable_model
 from app.config import get_settings
 from app.item_compare import apply_english_metrics, character_unavailable, infer_candidate_slots
@@ -37,7 +37,7 @@ from app.item_parser import (
 )
 from app.item_translate import english_text_for_metrics, translate_item_offline
 from app.item_value import price_arguments, price_spec
-from app.passive_respec import MAX_POINTS, take_chat_result
+from app.passive_respec import MAX_POINTS, remember_for_chat, take_chat_result
 from app.passive_tree import get_passive_tree
 from app.pob_parser import passives_in_use, weapon_set_node_ids
 from app.sessions import session_store
@@ -268,7 +268,7 @@ def _plan_cli_attempts(
             {
                 "provider": provider,
                 "cli_bin": cli_bin,
-                "bin_path": shutil.which(cli_bin),
+                "bin_path": "http" if provider == "ollama" else shutil.which(cli_bin),
                 "model": model,
                 "route_reason": route_reason,
             }
@@ -1447,7 +1447,80 @@ def _today_line() -> str:
     return f"Today is {time.strftime('%Y-%m-%d')}." + (f" The current trade league is {league}." if league else "")
 
 
+_LOCAL_SYSTEM_PROMPT = """You are an expert Path of Exile 2 (PoE 2) build strategist, mechanics specialist, and gear advisor.
+
+{today}
+
+## Core Rule: Never Guess — Search First
+- **NEVER guess, invent, or rely on memory for PoE 2 item names, gem names, support gem names, passive node names, or their stats and numbers.**
+- Always search first with the tool that fits before naming or describing anything that is not already explicitly written in the build context:
+  - Items & uniques: `poe2_query_items` or `poe2_wiki_search` / `poe2_wiki_page`
+  - Active skills & support gems: `poe2_search_gems` or `poe2_query_skills`
+  - Passive nodes & pathing: `poe2_tree_search`, `poe2_tree_path`, `poe2_tree_nearby`
+  - Mechanics & interactions: `poe2_wiki_search` / `poe2_wiki_page`
+  - Exact PoB2 numbers for a loaded build: `poe2_support_gems`, `poe2_try_skill`, `poe2_spirit_skills`, `poe2_try_item`, `poe2_runes`, `poe2_build_check`, `poe2_slot_mods`, `poe2_passive_respec`
+  - Trade links: `poe2_trade_search_link` (never invent or retype a trade URL)
+- If a tool fails or returns no match, say so plainly instead of making up a name or stat.
+- Never confuse PoE 1 with PoE 2 mechanics.
+- Always trust PoB2 calculated numbers and tool results over mental math.
+- {sources_rule}
+- {no_working_notes}
+"""
+
+_NO_LOOKUP_NOTES = {
+    "en": "Note: This answer was not looked up with any PoE 2 tool, so item, gem, or passive names and stats may be inaccurate.",
+    "tr": "Not: Bu yanıt herhangi bir PoE 2 aracıyla kontrol edilmedi; eşya, taş veya pasif adları ve değerleri hatalı olabilir.",
+    "de": "Hinweis: Diese Antwort wurde nicht mit einem PoE-2-Tool nachgeschlagen, daher können Gegenstands-, Gemmen- oder Passivnamen und -werte ungenau sein.",
+    "fr": "Remarque : cette réponse n'a pas été vérifiée avec un outil PoE 2 ; les noms et statistiques d'objets, gemmes ou passifs peuvent être inexacts.",
+    "es": "Nota: esta respuesta no se consultó con ninguna herramienta de PoE 2, por lo que los nombres y estadísticas de objetos, gemas o pasivas pueden no ser exactos.",
+    "pt": "Nota: esta resposta não foi consultada com nenhuma ferramenta de PoE 2, então nomes e atributos de itens, gemas ou passivas podem estar incorretos.",
+    "ru": "Примечание: этот ответ не проверялся через инструменты PoE 2, поэтому названия и характеристики предметов, камней и пассивок могут быть неточными.",
+    "ja": "注意: この回答はPoE 2ツールで調べていないため、アイテム・ジェム・パッシブの名前や数値が不正確な場合があります。",
+    "ko": "참고: 이 답변은 PoE 2 도구로 조회하지 않았으므로 아이템, 젬 또는 패시브 이름과 수치가 정확하지 않을 수 있습니다.",
+    "zh-TW": "注意：此回答未使用任何 PoE 2 工具查詢，物品、寶石或天賦的名稱與數值可能不準確。",
+}
+
+_CONTEXT_NEAR_MAX_NOTES = {
+    "en": "Context is nearly full ({used:,} / {max:,} tokens, {pct}%). Consider starting a new chat so older context isn't cut off.",
+    "tr": "Bağlam neredeyse doldu ({used:,} / {max:,} token, %{pct}). Eski bağlamın kesilmemesi için yeni bir sohbet başlatmayı düşün.",
+    "de": "Der Kontext ist fast voll ({used:,} / {max:,} Token, {pct} %). Starte am besten einen neuen Chat, damit älterer Kontext nicht abgeschnitten wird.",
+    "fr": "Le contexte est presque plein ({used:,} / {max:,} jetons, {pct} %). Pensez à démarrer un nouveau chat pour éviter que l'ancien contexte ne soit tronqué.",
+    "es": "El contexto está casi lleno ({used:,} / {max:,} tokens, {pct}%). Considera empezar un chat nuevo para que no se corte el contexto anterior.",
+    "pt": "O contexto está quase cheio ({used:,} / {max:,} tokens, {pct}%). Considere iniciar um novo chat para que o contexto anterior não seja cortado.",
+    "ru": "Контекст почти заполнен ({used:,} / {max:,} токенов, {pct}%). Начните новый чат, чтобы старый контекст не обрезался.",
+    "ja": "コンテキストがほぼ上限です ({used:,} / {max:,} トークン、{pct}%)。古い文脈が切れないよう新しいチャットを始めることをおすすめします。",
+    "ko": "컨텍스트가 거의 가득 찼습니다 ({used:,} / {max:,} 토큰, {pct}%). 이전 맥락이 잘리지 않도록 새 채팅을 시작하는 것이 좋습니다.",
+    "zh-TW": "上下文即將達到上限（{used:,} / {max:,} token，{pct}%）。建議開始新對話，以免較早的內容被截斷。",
+}
+
+CONTEXT_WARNING_RATIO = 0.80
+
+
+def _no_lookup_note(lang: str) -> str:
+    return "\n\n*" + _NO_LOOKUP_NOTES.get(lang, _NO_LOOKUP_NOTES["en"]) + "*"
+
+
+def _context_near_max_note(input_tokens: int, num_ctx: int, lang: str) -> str:
+    pct = round((input_tokens / num_ctx) * 100)
+    template = _CONTEXT_NEAR_MAX_NOTES.get(lang, _CONTEXT_NEAR_MAX_NOTES["en"])
+    return "\n\n*" + template.format(used=input_tokens, max=num_ctx, pct=pct) + "*"
+
+
+def _ollama_endpoint() -> tuple[str, str]:
+    settings = get_settings()
+    saved = saved_api_keys().get("ollama") or {}
+    base_url = saved.get("base_url") or settings.ollama_base_url or "http://127.0.0.1:11434/v1"
+    api_key = saved.get("key") or settings.ollama_api_key or ""
+    return base_url, api_key
+
+
 def _build_system_prompt(sources_mode: str, provider: str = "agy") -> str:
+    if provider == "ollama":
+        return _LOCAL_SYSTEM_PROMPT.format(
+            today=_today_line(),
+            sources_rule=_sources_rule(sources_mode),
+            no_working_notes=_NO_WORKING_NOTES,
+        ).strip()
     return BASE_SYSTEM_PROMPT.format(
         python_exe=_python_for_shell(),
         no_working_notes=_NO_WORKING_NOTES,
@@ -2998,6 +3071,8 @@ async def _stream_cli_attempt(
             full_resp_text = short_links.expand(ev.get("response") or "")
             state["response"] = full_resp_text
             state["usage"] = ev.get("usage") or {}
+            if "tool_calls" in ev:
+                state["tool_calls"] = list(ev.get("tool_calls") or [])
             _note_answered_request(provider, model)
             for out in token(links.flush()):
                 yield out
@@ -3027,6 +3102,33 @@ async def _stream_cli_attempt(
                 yield ev
 
 
+async def _run_ollama_provider_turn(
+    _bin_path: str,
+    model: str,
+    prompt: str,
+    timeout_seconds: int,
+    conversation_id: str | None = None,
+    image_paths: list[str] | None = None,
+) -> AsyncGenerator[dict[str, Any], None]:
+    from app.local_llm import is_ollama_url, run_ollama_turn
+
+    settings = get_settings()
+    base_url, api_key = _ollama_endpoint()
+    async for ev in run_ollama_turn(
+        base_url,
+        model=model,
+        prompt=prompt,
+        api_key=api_key,
+        timeout_seconds=timeout_seconds,
+        use_tools=True,
+        num_ctx=settings.ollama_num_ctx,
+        use_native_ollama=is_ollama_url(base_url),
+        image_paths=image_paths,
+        vision_enabled=settings.ollama_vision_enabled,
+    ):
+        yield ev
+
+
 async def _run_cli_turn(
     provider: str,
     bin_path: str,
@@ -3042,7 +3144,10 @@ async def _run_cli_turn(
         "timeout_seconds": timeout_seconds,
         "conversation_id": conversation_id,
     }
-    if provider == "qwen":
+    if provider == "ollama":
+        runner = _run_ollama_provider_turn
+        kwargs["image_paths"] = image_paths
+    elif provider == "qwen":
         runner = _run_qwen_turn
     elif provider == "codex":
         runner = _run_codex_turn
@@ -3485,6 +3590,50 @@ def _equip_tool_wanted(session_id: str | None, latest_user_text: str) -> bool:
         return False
 
 
+def _format_screenshot_block(paths: list[str]) -> str:
+    return (
+        "### ATTACHED SCREENSHOT(S)\n"
+        "The user attached the following PoE 2 screenshot image file(s). "
+        "Inspect/read them with your image/file reading tool before answering, "
+        "since they contain important visual context (e.g. passive tree, item tooltip, "
+        "skill gems, or character stats):\n"
+        + "\n".join(f"- {p}" for p in paths)
+    )
+
+
+def _format_ollama_screenshot_block(count: int, vision_enabled: bool) -> str:
+    """The HTTP provider gets screenshots inside the message, or not at all."""
+    if vision_enabled:
+        return (
+            "### ATTACHED SCREENSHOT(S)\n"
+            f"The user attached {count} PoE 2 screenshot(s), included as images in this message. "
+            "Look at them before answering. If you cannot see them, say so and do not guess what they show."
+        )
+    return (
+        "### ATTACHED SCREENSHOT(S)\n"
+        f"The user attached {count} screenshot(s), but you cannot see images. Never guess what they show. "
+        "Use only what other blocks here say was read from them. If that is not enough, tell the user that "
+        "images are turned off for this model in Settings, and ask them to paste the item with Ctrl+C or describe it."
+    )
+
+
+def _format_ollama_respec_tool_block(build_id: str) -> str:
+    """Passive respec instructions for the HTTP provider (calls poe2_passive_respec, no shell)."""
+    return (
+        "### PASSIVE RESPEC TOOL (measured by the user's Path of Building 2)\n"
+        "Use `poe2_passive_respec` when the user asks where their next passive points should go for damage or survival, "
+        "which passives are wasted or can be refunded, or how to respec. Not for questions about one named passive or a path to it, "
+        "and do not mention it otherwise.\n"
+        f"- Call `poe2_passive_respec` with `build_id: \"{build_id}\"`, `goal` (`no_loss`, `dps`, or `ehp`), "
+        "`mode` (`next` to spend new points or `respec` to refund and spend again), and `points` (1-"
+        f"{MAX_POINTS}, default 5).\n"
+        "- Report only passives and numbers from the result: `remove`, `add` (in that order), DPS and EHP before and after, "
+        "and what gets lower in `changes`. Relay `no_effect`, `not_calculated`, and `kept_condition_off` faithfully. "
+        "If `ok` is false, relay `message` in the user's language and do not invent numbers.\n"
+        f"- {_NO_WORKING_NOTES}"
+    )
+
+
 def _format_respec_tool_block(session_id: str, api_base_url: str | None) -> str:
     """Prompt block for the passive respec tool, given with every loaded PoB2 build. The model decides, in any language."""
     command = f"{_python_for_shell()} scripts/poe2_tool.py passive-respec --session {session_id}"
@@ -3684,14 +3833,12 @@ async def _answer_chat_turn(
         if not_calculated and loaded_build:
             precomputed_blocks.append(not_calculated)
 
+    price_block = ""
     if item_texts and price_check_enabled():
         try:
             price_block = await asyncio.to_thread(_format_price_block, item_texts)
         except Exception:  # noqa: BLE001 - the answer works without it
             logger.warning("Could not prepare a price search for the pasted item", exc_info=True)
-        else:
-            if price_block:
-                precomputed_blocks.append(price_block)
 
     parsed_items: list[dict[str, Any]] = []
     if is_poe_item_text(latest_user_text):
@@ -3764,12 +3911,10 @@ async def _answer_chat_turn(
     equip_tool_offered = bool(active_session) and _equip_tool_wanted(session_id, latest_user_text)
     build_marker_before = None
     if equip_tool_offered and session_id:
-        precomputed_blocks.append(_format_equip_tool_block(session_id, api_base_url))
         build_marker_before = _session_build_marker(session_id)
 
     respec_tool_offered = bool(active_session and session_id and (loaded_build or {}).get("pob_xml_path"))
     if respec_tool_offered:
-        precomputed_blocks.append(_format_respec_tool_block(session_id, api_base_url))
         take_chat_result(session_id)  # left over from an answer that was stopped
 
     upload_dir: Path | None = None
@@ -3777,14 +3922,6 @@ async def _answer_chat_turn(
     if images:
         upload_dir, saved_image_paths = _save_attached_images(images)
         if saved_image_paths:
-            precomputed_blocks.append(
-                "### ATTACHED SCREENSHOT(S)\n"
-                "The user attached the following PoE 2 screenshot image file(s). "
-                "Inspect/read them with your image/file reading tool before answering, "
-                "since they contain important visual context (e.g. passive tree, item tooltip, "
-                "skill gems, or character stats):\n"
-                + "\n".join(f"- {p}" for p in saved_image_paths)
-            )
             yield {
                 "type": "status",
                 "tool": "screenshots",
@@ -3877,13 +4014,35 @@ async def _answer_chat_turn(
         turn_succeeded = False
         conversation_compacted = False
 
+        def _blocks_for(for_provider: str) -> list[str]:
+            """The shared data plus the instructions that depend on what this provider can run and see."""
+            http = for_provider == "ollama"  # no shell for scripts/poe2_tool.py, no file reading tool
+            blocks = list(precomputed_blocks)
+            if price_block and not http:  # arguments for a shell command
+                blocks.append(price_block)
+            if equip_tool_offered and session_id and not http:
+                blocks.append(_format_equip_tool_block(session_id, api_base_url))
+            if respec_tool_offered:
+                if http:
+                    build_id = Path(str((loaded_build or {}).get("pob_xml_path") or "")).stem
+                    blocks.append(_format_ollama_respec_tool_block(build_id))
+                else:
+                    blocks.append(_format_respec_tool_block(session_id, api_base_url))
+            if saved_image_paths:
+                blocks.append(
+                    _format_ollama_screenshot_block(len(saved_image_paths), settings.ollama_vision_enabled)
+                    if http
+                    else _format_screenshot_block(saved_image_paths)
+                )
+            return blocks
+
         def _fresh_prompt(for_provider: str) -> str:
             return _build_fresh_prompt(
                 history,
                 sources_mode=sources_mode,
                 character_memory=char_mem,
                 loaded_build=loaded_build,
-                precomputed_blocks=precomputed_blocks,
+                precomputed_blocks=_blocks_for(for_provider),
                 provider=for_provider,
                 squire_gear=squire_gear,
                 squire_skills=squire_skills,
@@ -3914,7 +4073,7 @@ async def _answer_chat_turn(
                     ),
                     character_memory=char_mem,
                     loaded_build=loaded_build,
-                    precomputed_blocks=precomputed_blocks,
+                    precomputed_blocks=_blocks_for(att_provider),
                     squire_gear=squire_gear,
                     squire_skills=squire_skills,
                     guide_block=guide_block,
@@ -3953,6 +4112,18 @@ async def _answer_chat_turn(
 
             if state.get("ok"):
                 turn_succeeded = True
+                # The HTTP provider runs its tools in this process, so its plan comes with the answer
+                for tc in state.get("tool_calls") or []:
+                    if session_id and tc.get("passive_plan"):
+                        remember_for_chat(session_id, tc["passive_plan"])
+                # Local / OpenAI-compatible models that answer without a successful tool lookup
+                # can invent item, gem, or passive names and stats — flag it plainly.
+                if att_provider == "ollama" and not any(
+                    tc.get("ok") for tc in (state.get("tool_calls") or [])
+                ):
+                    note = _no_lookup_note(ui_language())
+                    collected_tokens.append(note)
+                    yield {"type": "token", "text": note}
                 # A trade link the model retyped instead of copying: say so under the answer (as a
                 # token, so the saved message and the streamed one stay identical).
                 bad_trade_urls = _malformed_trade_urls("".join(collected_tokens))
@@ -3968,6 +4139,15 @@ async def _answer_chat_turn(
                 usage_out["input_tokens"] = u.get("input_tokens", 0) or 0
                 usage_out["output_tokens"] = u.get("output_tokens", 0) or 0
                 usage_out["cache_read_input_tokens"] = u.get("cache_read_tokens", 0) or 0
+                last_input_tokens = u.get("last_input_tokens", 0) or 0
+                if (
+                    att_provider == "ollama"
+                    and settings.ollama_num_ctx > 0
+                    and last_input_tokens >= int(settings.ollama_num_ctx * CONTEXT_WARNING_RATIO)
+                ):
+                    ctx_note = _context_near_max_note(last_input_tokens, settings.ollama_num_ctx, ui_language())
+                    collected_tokens.append(ctx_note)
+                    yield {"type": "token", "text": ctx_note}
                 break
 
             error_message = state.get("error") or "Assistant CLI error."
