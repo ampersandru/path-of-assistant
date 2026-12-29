@@ -396,6 +396,50 @@ def test_local_import_snapshots_the_xml(monkeypatch, tmp_path: Path):
     assert 'level="19"' in read_build_xml(parsed)
 
 
+def test_import_accepts_the_url_of_a_local_build(monkeypatch, tmp_path: Path):
+    """The import field is pre-filled with the session's build URL, which is a local one after a refresh."""
+    from fastapi.testclient import TestClient
+
+    import app.main as main_mod
+    import app.pob_parser as pp
+    from app.sessions import SessionStore
+
+    builds = []
+    for name, level in (("Newest", 90), ("Deadeye99", 19)):
+        save = tmp_path / f"{name}.xml"
+        save.write_text(
+            f'<PathOfBuilding2><Build level="{level}" className="Ranger"/><Items/><Skills/><Tree/></PathOfBuilding2>',
+            encoding="utf-8",
+        )
+        builds.append({"name": name, "path": str(save)})
+    monkeypatch.setattr(pp, "BUILD_XML_CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(pp, "find_local_pob2_builds", lambda: builds)
+    monkeypatch.setattr(main_mod, "session_store", SessionStore(tmp_path / "sessions.db"))
+
+    async def _no_icons(_parsed):
+        return None
+
+    monkeypatch.setattr(pp, "_enrich_pob_icons", _no_icons)
+    client = TestClient(main_mod.app)
+
+    answer = client.post("/api/pob/import", json={"code_or_url": "pob2-local://Deadeye99"})
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["url"] == "pob2-local://Deadeye99"
+    assert 'level="19"' in read_build_xml(answer.json())
+
+    gone = client.post("/api/pob/import", json={"code_or_url": "pob2-local://Deleted"})
+    assert gone.status_code == 400
+    assert gone.json()["detail"] == "The saved PoB2 build 'Deleted' could not be found."
+
+
+def test_a_broken_share_code_is_named_as_such():
+    import app.pob_parser as pp
+
+    # 21 characters: not valid base64 with any padding
+    with pytest.raises(ValueError, match="^Invalid Path of Building 2 code: "):
+        pp.decode_pob_xml("a" * 21)
+
+
 def test_pob2_install_dir_from_settings(monkeypatch, tmp_path: Path):
     import sys
 
