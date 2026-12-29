@@ -476,6 +476,8 @@ async def _run_calls(
                     "name": name,
                     "args": args,
                     "ok": is_successful_tool_result(result),
+                    # Shown as a card under the answer
+                    **({"passive_plan": result} if name == "poe2_passive_respec" and result.get("ok") else {}),
                 }
             )
         conversation.append(api.result_message(call, compact_json(result)))

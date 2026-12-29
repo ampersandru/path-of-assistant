@@ -353,6 +353,7 @@ export default function SettingsModal({ isOpen, onClose, showUsage = false }: Se
                     )}
                     {id === "ollama" && settings.openai_endpoint && (
                       <div className="space-y-3 border-t border-[#2a1618] pt-3">
+                        <p className="text-[11px] text-[#dfba78]">{t("ollama.small_model_note")}</p>
                         <div className="flex items-start justify-between gap-4">
                           <div>
                             <div className="text-xs font-semibold text-[#f3e9dc]">

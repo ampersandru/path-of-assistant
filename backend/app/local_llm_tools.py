@@ -15,7 +15,7 @@ from typing import Any
 
 from app.build_check import build_check
 from app.item_trial import try_item
-from app.passive_respec import GOALS, MAX_POINTS, MODES, passive_respec, remember_for_chat
+from app.passive_respec import GOALS, MAX_POINTS, MODES, passive_respec
 from app.passive_tree import get_passive_tree
 from app.pob_details import build_section, stored_build_xml
 from app.pob_engine import pob_engine
@@ -501,7 +501,6 @@ async def _passive_respec(args: Args) -> Any:
     )
     if result.get("ok"):
         result["build_id"] = build_id
-        remember_for_chat(build_id, result)
     return result
 
 

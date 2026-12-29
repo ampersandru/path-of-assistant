@@ -476,3 +476,95 @@ def test_openai_endpoint_settings_persist_and_validate(monkeypatch, tmp_path):
 
     # Reject out-of-range context window
     assert client.put("/api/settings", json={"ollama_num_ctx": 512}).status_code == 422
+
+
+_PLAN = {"ok": True, "remove": [{"id": "1", "name": "N1"}], "add": [], "summary": "refund 1"}
+
+
+def _build_turn(monkeypatch, tmp_path, script, *, text="hi", images=None, saved=None, **config):
+    """One chat turn with a loaded PoB2 build; ``script[provider]`` holds the events that provider sends."""
+    from app.sessions import SessionStore
+
+    settings = Settings(_env_file=None, **config)
+    store = SessionStore(db_path=tmp_path / "sessions.db")
+    build = {"title": "B", "url": "pob2-local://x", "pob_xml_path": str(tmp_path / f"{'a' * 40}.xml")}
+    sid = store.create_session(loaded_build={**build, "variants": []})["id"]
+    prompts: dict[str, str] = {}
+
+    async def fake_turn(**kwargs):
+        prompts[kwargs["provider"]] = kwargs["prompt"]
+        for ev in script[kwargs["provider"]]:
+            yield ev
+
+    async def no_items(_paths):
+        return ""
+
+    async def run():
+        return [e async for e in agent.stream_poe2_chat(
+            history=[{"role": "user", "content": text}], session_id=sid, api_base_url="http://127.0.0.1:8793",
+            loaded_build={**build, "items": []}, images=images,
+        )]
+
+    agent._quota_cooldowns.clear()
+    monkeypatch.setattr(agent, "session_store", store)
+    monkeypatch.setattr(agent, "get_settings", lambda: settings)
+    monkeypatch.setattr(agent.shutil, "which", lambda b: f"/bin/{b}")
+    monkeypatch.setattr(agent, "_run_cli_turn", fake_turn)
+    monkeypatch.setattr(agent, "_screenshot_items", no_items)
+    if saved:
+        monkeypatch.setattr(agent, "_save_attached_images", lambda _images: (None, saved))
+    events = asyncio.run(run())
+    agent._quota_cooldowns.clear()
+    return prompts, events, store.get_session(sid)["messages"][-1]
+
+
+def _answered(**extra):
+    return [
+        {"type": "token", "text": "Answer."},
+        {"type": "_turn_result", "conversation_id": "", "response": "Answer.", "streamed_any_delta": True, **extra},
+    ]
+
+
+def test_respec_plan_of_the_local_model_is_shown_and_saved(monkeypatch, tmp_path):
+    async def dispatch(name, _args):
+        return dict(_PLAN)
+
+    call = {"message": {"tool_calls": [{"function": {"name": "poe2_passive_respec", "arguments": {}}}]}}
+    responses = [
+        _FakeStreamResponse(200, [json.dumps(call), json.dumps({"done": True})]),
+        _FakeStreamResponse(200, [json.dumps({"message": {"content": "Answer."}}), json.dumps({"done": True})]),
+    ]
+    monkeypatch.setattr(local_llm, "dispatch_local_tool", dispatch)
+    monkeypatch.setattr(local_llm.httpx, "AsyncClient", lambda **kw: _FakeAsyncClient(responses, [], **kw))
+
+    async def turn():
+        return [e async for e in local_llm.run_ollama_turn(
+            "http://127.0.0.1:11434", model="qwen3:8b", prompt="p", use_native_ollama=True)]
+
+    answer = asyncio.run(turn())
+    _, events, saved = _build_turn(monkeypatch, tmp_path, {"ollama": answer}, cli_provider="ollama")
+    assert [e["plan"] for e in events if e["type"] == "passive_plan"] == [_PLAN]
+    assert saved["passive_plan"] == _PLAN
+
+
+@pytest.mark.parametrize(("main", "fallback"), [("claude", "ollama"), ("ollama", "claude")])
+def test_fallback_gets_the_instructions_it_can_follow(monkeypatch, tmp_path, main, fallback):
+    script = {main: [{"type": "_turn_error", "message": "boom", "streamed_any_delta": False}], fallback: _answered()}
+    monkeypatch.setattr(agent, "_equip_tool_wanted", lambda *_a: True)
+    prompts, _, _ = _build_turn(
+        monkeypatch, tmp_path, script, cli_provider=main, cli_fallback_provider=fallback,
+        images=["x"], saved=["C:/tmp/shot.png"],
+    )
+    assert "passive-respec --session" in prompts["claude"] and "equip-compared --session" in prompts["claude"]
+    assert "C:/tmp/shot.png" in prompts["claude"]
+    assert "scripts/poe2_tool.py" not in prompts["ollama"] and "C:/tmp/shot.png" not in prompts["ollama"]
+    assert f'`build_id: "{"a" * 40}"`' in prompts["ollama"]
+
+
+@pytest.mark.parametrize(("vision", "expected"), [(True, "included as images"), (False, "you cannot see images")])
+def test_local_model_is_told_whether_it_sees_the_screenshot(monkeypatch, tmp_path, vision, expected):
+    prompts, _, _ = _build_turn(
+        monkeypatch, tmp_path, {"ollama": _answered()}, cli_provider="ollama", ollama_vision_enabled=vision,
+        images=["x"], saved=["C:/tmp/shot.png"],
+    )
+    assert expected in prompts["ollama"] and "file reading tool" not in prompts["ollama"]

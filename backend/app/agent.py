@@ -36,7 +36,7 @@ from app.item_parser import (
     split_typed_text,
 )
 from app.item_translate import english_text_for_metrics, translate_item_offline
-from app.passive_respec import MAX_POINTS, take_chat_result
+from app.passive_respec import MAX_POINTS, remember_for_chat, take_chat_result
 from app.passive_tree import get_passive_tree
 from app.pob_parser import passives_in_use, weapon_set_node_ids
 from app.sessions import session_store
@@ -3563,6 +3563,33 @@ def _equip_tool_wanted(session_id: str | None, latest_user_text: str) -> bool:
         return False
 
 
+def _format_screenshot_block(paths: list[str]) -> str:
+    return (
+        "### ATTACHED SCREENSHOT(S)\n"
+        "The user attached the following PoE 2 screenshot image file(s). "
+        "Inspect/read them with your image/file reading tool before answering, "
+        "since they contain important visual context (e.g. passive tree, item tooltip, "
+        "skill gems, or character stats):\n"
+        + "\n".join(f"- {p}" for p in paths)
+    )
+
+
+def _format_ollama_screenshot_block(count: int, vision_enabled: bool) -> str:
+    """The HTTP provider gets screenshots inside the message, or not at all."""
+    if vision_enabled:
+        return (
+            "### ATTACHED SCREENSHOT(S)\n"
+            f"The user attached {count} PoE 2 screenshot(s), included as images in this message. "
+            "Look at them before answering. If you cannot see them, say so and do not guess what they show."
+        )
+    return (
+        "### ATTACHED SCREENSHOT(S)\n"
+        f"The user attached {count} screenshot(s), but you cannot see images. Never guess what they show. "
+        "Use only what other blocks here say was read from them. If that is not enough, tell the user that "
+        "images are turned off for this model in Settings, and ask them to paste the item with Ctrl+C or describe it."
+    )
+
+
 def _format_ollama_respec_tool_block(build_id: str) -> str:
     """Passive respec instructions for the HTTP provider (calls poe2_passive_respec, no shell)."""
     return (
@@ -3846,22 +3873,14 @@ async def _answer_chat_turn(
         )
 
     # The one tool that changes the session build: only offered for an explicit "I equipped it"
-    # (or while the overlay shows a comparison for this session). Omitted for the HTTP provider,
-    # which has no shell to run scripts/poe2_tool.py.
-    using_http_provider = first["provider"] == "ollama"
-    equip_tool_offered = (not using_http_provider) and bool(active_session) and _equip_tool_wanted(session_id, latest_user_text)
+    # (or while the overlay shows a comparison for this session).
+    equip_tool_offered = bool(active_session) and _equip_tool_wanted(session_id, latest_user_text)
     build_marker_before = None
     if equip_tool_offered and session_id:
-        precomputed_blocks.append(_format_equip_tool_block(session_id, api_base_url))
         build_marker_before = _session_build_marker(session_id)
 
     respec_tool_offered = bool(active_session and session_id and (loaded_build or {}).get("pob_xml_path"))
     if respec_tool_offered:
-        if using_http_provider:
-            build_id = Path(str((loaded_build or {}).get("pob_xml_path") or "")).stem
-            precomputed_blocks.append(_format_ollama_respec_tool_block(build_id))
-        else:
-            precomputed_blocks.append(_format_respec_tool_block(session_id, api_base_url))
         take_chat_result(session_id)  # left over from an answer that was stopped
 
     upload_dir: Path | None = None
@@ -3869,14 +3888,6 @@ async def _answer_chat_turn(
     if images:
         upload_dir, saved_image_paths = _save_attached_images(images)
         if saved_image_paths:
-            precomputed_blocks.append(
-                "### ATTACHED SCREENSHOT(S)\n"
-                "The user attached the following PoE 2 screenshot image file(s). "
-                "Inspect/read them with your image/file reading tool before answering, "
-                "since they contain important visual context (e.g. passive tree, item tooltip, "
-                "skill gems, or character stats):\n"
-                + "\n".join(f"- {p}" for p in saved_image_paths)
-            )
             yield {
                 "type": "status",
                 "tool": "screenshots",
@@ -3969,13 +3980,33 @@ async def _answer_chat_turn(
         turn_succeeded = False
         conversation_compacted = False
 
+        def _blocks_for(for_provider: str) -> list[str]:
+            """The shared data plus the instructions that depend on what this provider can run and see."""
+            http = for_provider == "ollama"  # no shell for scripts/poe2_tool.py, no file reading tool
+            blocks = list(precomputed_blocks)
+            if equip_tool_offered and session_id and not http:
+                blocks.append(_format_equip_tool_block(session_id, api_base_url))
+            if respec_tool_offered:
+                if http:
+                    build_id = Path(str((loaded_build or {}).get("pob_xml_path") or "")).stem
+                    blocks.append(_format_ollama_respec_tool_block(build_id))
+                else:
+                    blocks.append(_format_respec_tool_block(session_id, api_base_url))
+            if saved_image_paths:
+                blocks.append(
+                    _format_ollama_screenshot_block(len(saved_image_paths), settings.ollama_vision_enabled)
+                    if http
+                    else _format_screenshot_block(saved_image_paths)
+                )
+            return blocks
+
         def _fresh_prompt(for_provider: str) -> str:
             return _build_fresh_prompt(
                 history,
                 sources_mode=sources_mode,
                 character_memory=char_mem,
                 loaded_build=loaded_build,
-                precomputed_blocks=precomputed_blocks,
+                precomputed_blocks=_blocks_for(for_provider),
                 provider=for_provider,
                 squire_gear=squire_gear,
                 squire_skills=squire_skills,
@@ -4006,7 +4037,7 @@ async def _answer_chat_turn(
                     ),
                     character_memory=char_mem,
                     loaded_build=loaded_build,
-                    precomputed_blocks=precomputed_blocks,
+                    precomputed_blocks=_blocks_for(att_provider),
                     squire_gear=squire_gear,
                     squire_skills=squire_skills,
                     guide_block=guide_block,
@@ -4045,6 +4076,10 @@ async def _answer_chat_turn(
 
             if state.get("ok"):
                 turn_succeeded = True
+                # The HTTP provider runs its tools in this process, so its plan comes with the answer
+                for tc in state.get("tool_calls") or []:
+                    if session_id and tc.get("passive_plan"):
+                        remember_for_chat(session_id, tc["passive_plan"])
                 # Local / OpenAI-compatible models that answer without a successful tool lookup
                 # can invent item, gem, or passive names and stats — flag it plainly.
                 if att_provider == "ollama" and not any(
