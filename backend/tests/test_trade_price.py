@@ -919,7 +919,7 @@ def test_the_cheapest_listings_come_with_their_mods():
     ]
 
 
-def _priced(spec, totals, check=price_similar):
+def _priced(spec, totals, check=price_similar, mods=()):
     """Run a check against a site with ``totals`` matches for each search in turn; (result, sent queries)."""
     sent = []
 
@@ -930,7 +930,10 @@ def _priced(spec, totals, check=price_similar):
             ids = [f"id{i}" for i in range(min(total, 20))]
             return httpx.Response(200, headers=SEARCH_HEADERS, json={"id": "Q", "total": total, "result": ids})
         n = len(request.url.path.rsplit("/", 1)[1].split(","))
-        return httpx.Response(200, headers=FETCH_HEADERS, json={"result": [listing(1)] * n})
+        return httpx.Response(200, headers=FETCH_HEADERS, json={"result": [listed] * n})
+
+    listed = listing(1)
+    listed["item"]["explicitMods"] = list(mods)
 
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
@@ -986,3 +989,24 @@ def test_a_cached_broad_search_does_not_pass_its_warning_on_to_an_item():
 
     assert "too_broad" in _priced(RING, [4000], check)[0]["reliability"]
     assert "too_broad" not in _priced({**RING, "similar": True}, [4000], check)[0]["reliability"]
+
+
+def test_far_better_listings_are_not_the_price_of_an_item():
+    out, sent = _priced(RING, [5, 40], mods=["+130 to maximum Life", "+33% to Lightning Resistance"])
+    assert out["much_better_mods"] == ["+60 to maximum Life"]
+    assert out["with_fewer_mods"]["mods_searched"] == ["+60 to maximum Life (at most 89)", "+30% to Lightning Resistance"]
+    assert sent[1]["stats"][0]["filters"][0]["value"] == {"min": 60, "max": 89}
+    # Somewhat better ones are
+    out, sent = _priced(RING, [5], mods=["+80 to maximum Life", "+33% to Lightning Resistance"])
+    assert "much_better_mods" not in out and len(sent) == 1
+
+
+def test_the_order_of_the_listings_tells_what_a_currency_is_worth():
+    def at(amount, currency):
+        entry = listing(amount)
+        entry["listing"]["price"] = {"amount": amount, "currency": currency}
+        return entry
+
+    out = summarize_listings([at(6, "exalted"), at(1, "chaos"), at(4, "chaos")], total=3)
+    assert out["currency_order"] == ["1 chaos is worth at least 6 exalted"]
+    assert "currency_order" not in summarize_listings([at(1, "chaos"), at(4, "chaos")], total=2)

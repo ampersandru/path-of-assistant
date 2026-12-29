@@ -257,3 +257,20 @@ def test_real_pob2_install_lists_the_mods_of_an_item_without_a_build():
     assert "65% more Spell Damage" in item["explicits"]
     assert any("more Spell Damage" in line for mod in item["mods"] for line in mod["lines"])
     assert assess_item(item)["fits"] == ["spell"]
+
+
+@pytest.mark.parametrize("closest", [{"median": 4, "currency": "chaos"}, None])
+def test_price_endpoint_shows_far_better_items_only_as_a_ceiling(monkeypatch, closest):
+    async def fake(spec):
+        return {
+            "price": {"median": 60, "currency": "divine"}, "cheapest_price": {"amount": 15, "currency": "divine"},
+            "much_better_mods": ["+1 to Level of all Minion Skills"], "reliability": {"low_confidence": False},
+            "with_fewer_mods": {"price": closest, "cheapest_price": None, "reliability": {"low_confidence": False}},
+        }
+
+    monkeypatch.setattr(main, "price_check_enabled", lambda: True)
+    monkeypatch.setattr(main, "price_similar", fake)
+    monkeypatch.setattr(pob_engine, "item_mods", lambda text: _item(["65% more Spell Damage"]))
+    out = TestClient(main.app).post("/api/overlay/item-price", json={"raw_text": STAFF_TEXT}).json()
+    assert out["price"] == closest and out["better_from"] == {"amount": 15, "currency": "divine"}
+    assert closest is None or out["reliability"]["low_confidence"] is True

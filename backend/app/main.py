@@ -1536,6 +1536,12 @@ async def overlay_item_price_endpoint(req: ItemPriceRequest):
         return {"error": "nothing_to_search", "message": "No mods of this item are worth a price search."}
     result = await price_similar(spec)
     fewer = result.pop("with_fewer_mods", None) or {}
+    if result.get("much_better_mods") and result.get("price"):
+        # What far better items ask is no price for this one: show it as the ceiling it is
+        better = {"better_from": result["cheapest_price"]}
+        if not fewer.get("price"):
+            return {**result, **better, "price": None, "cheapest_price": None}
+        return {**fewer, **better, "reliability": {**fewer["reliability"], "low_confidence": True}}
     if not result.get("price") and fewer.get("price"):
         # Nothing as good is for sale: worse items are all there is, and the card says that it is unsure
         return {**fewer, "reliability": {**fewer["reliability"], "low_confidence": True}}

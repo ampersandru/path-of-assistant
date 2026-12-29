@@ -646,6 +646,8 @@ export interface ItemPriceResult {
   total?: number;
   price?: { currency: string; median: number; listings: number } | null;
   cheapest_price?: { amount: number; currency: string } | null;
+  /** The cheapest of far better items: a ceiling. Without a `price` they are all that is for sale. */
+  better_from?: { amount: number; currency: string };
   reliability?: { low_confidence: boolean };
 }
 
