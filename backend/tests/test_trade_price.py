@@ -919,7 +919,7 @@ def test_the_cheapest_listings_come_with_their_mods():
     ]
 
 
-def _priced(spec, totals, check=price_similar, mods=()):
+def _priced(spec, totals, check=price_similar, mods=(), prices=(15, 1)):
     """Run a check against a site with ``totals`` matches for each search in turn; (result, sent queries)."""
     sent = []
 
@@ -930,10 +930,12 @@ def _priced(spec, totals, check=price_similar, mods=()):
             ids = [f"id{i}" for i in range(min(total, 20))]
             return httpx.Response(200, headers=SEARCH_HEADERS, json={"id": "Q", "total": total, "result": ids})
         n = len(request.url.path.rsplit("/", 1)[1].split(","))
-        return httpx.Response(200, headers=FETCH_HEADERS, json={"result": [listed] * n})
+        return httpx.Response(200, headers=FETCH_HEADERS, json={"result": [listed(prices[min(len(sent), len(prices)) - 1])] * n})
 
-    listed = listing(1)
-    listed["item"]["explicitMods"] = list(mods)
+    def listed(amount):
+        entry = listing(amount)
+        entry["item"]["explicitMods"] = list(mods)
+        return entry
 
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
@@ -1010,3 +1012,13 @@ def test_the_order_of_the_listings_tells_what_a_currency_is_worth():
     out = summarize_listings([at(6, "exalted"), at(1, "chaos"), at(4, "chaos")], total=3)
     assert out["currency_order"] == ["1 chaos is worth at least 6 exalted"]
     assert "currency_order" not in summarize_listings([at(1, "chaos"), at(4, "chaos")], total=2)
+
+
+def test_cheap_far_better_listings_do_set_the_price_of_an_item():
+    mods = ["+130 to maximum Life", "+33% to Lightning Resistance"]
+    # Plenty for sale: no second search
+    out, sent = _priced(RING, [4520], mods=mods)
+    assert len(sent) == 1 and "much_better_mods" not in out and "with_fewer_mods" not in out
+    # Few, but items like this one ask more than the better ones
+    out, sent = _priced(RING, [5, 40], mods=mods, prices=(1, 2))
+    assert len(sent) == 2 and "much_better_mods" not in out and "with_fewer_mods" not in out

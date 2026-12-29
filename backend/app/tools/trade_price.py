@@ -914,6 +914,12 @@ def _mod_text(stat: Any) -> str:
     return str(stat.get("text") or "") if isinstance(stat, dict) else str(stat)
 
 
+def _asks_no_less(one: dict[str, Any], other: dict[str, Any]) -> bool:
+    """Whether the cheapest listing of ``one`` asks at least that of ``other``; False across currencies."""
+    a, b = one.get("cheapest_price"), other.get("cheapest_price")
+    return bool(a and b) and a["currency"] == b["currency"] and a["amount"] >= b["amount"]
+
+
 def _capped(stat: Any, better: dict[str, float]) -> bool:
     """Whether the second search can ask for a roll like the item's: a mod with one number, as a plain line."""
     return isinstance(stat, str) and stat in better and len(_NUMBER_RE.findall(stat)) == 1
@@ -947,7 +953,9 @@ async def price_similar(spec: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
 
     stats = spec.get("stats") or []
     result = {**result, "mods_searched": [_mod_text(s) for s in stats], **({"mods_left_out": left_out} if left_out else {})}
-    better = {} if unique else _much_better_mods(stats, result.get("cheapest") or [])
+    # With this many for sale their price is a ceiling that counts, however much better the cheapest ones are
+    few = result["total"] < LISTINGS_TO_READ
+    better = _much_better_mods(stats, result.get("cheapest") or []) if few and not unique else {}
     if better:
         result["much_better_mods"] = list(better)
     # The mods that set those listings apart come first, so that they are not the ones left out
@@ -963,5 +971,9 @@ async def price_similar(spec: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
     ]
     wider = {key: value for key, value in spec.items() if key not in ("similar", "stats")}
     second = await price_check({**wider, "stats": fewer} if fewer else wider, **kwargs)
+    if better and _asks_no_less(second, result):
+        # The better ones are the cheaper buy, so they do set the price
+        del result["much_better_mods"]
+        return result
     second = {key: value for key, value in second.items() if key not in ("note", "disclosure", "league")}
     return {**result, "with_fewer_mods": {"mods_searched": [_searched(s) for s in fewer], **second}}
