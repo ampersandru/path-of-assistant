@@ -12,7 +12,7 @@ import httpx
 import pytest
 
 from app.tools import trade_price
-from app.tools.trade_price import RateGuard, format_wait, price_check, summarize_listings
+from app.tools.trade_price import RateGuard, format_wait, price_check, price_similar, summarize_listings
 from tests.test_trade import DATA
 
 
@@ -906,3 +906,83 @@ def test_price_check_sends_a_same_text_mod_as_one_either_group():
     sent = json.loads(calls[0].content)["query"]["stats"]
     assert [g["type"] for g in sent] == ["count"] and sent[0]["value"] == {"min": 1}
     assert [f["id"] for f in sent[0]["filters"]] == ["explicit.stat_3981240776", "explicit.stat_2704225257"]
+
+
+def test_the_cheapest_listings_come_with_their_mods():
+    item = listing(3)
+    item["item"] |= {
+        "implicitMods": [{"description": "+9% to [Resistances|Cold Resistance]"}],
+        "explicitMods": [{"description": "Adds 15 to 22 [Cold] damage to [Attack|Attacks]"}, "+60 to maximum Life"],
+    }
+    assert summarize_listings([item], total=1)["cheapest"][0]["mods"] == [
+        "+9% to Cold Resistance (implicit)", "Adds 15 to 22 Cold damage to Attacks", "+60 to maximum Life",
+    ]
+
+
+def _priced(spec, totals, check=price_similar):
+    """Run a check against a site with ``totals`` matches for each search in turn; (result, sent queries)."""
+    sent = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            sent.append(json.loads(request.content)["query"])
+            total = totals[len(sent) - 1]
+            ids = [f"id{i}" for i in range(min(total, 20))]
+            return httpx.Response(200, headers=SEARCH_HEADERS, json={"id": "Q", "total": total, "result": ids})
+        n = len(request.url.path.rsplit("/", 1)[1].split(","))
+        return httpx.Response(200, headers=FETCH_HEADERS, json={"result": [listing(1)] * n})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await check(spec, client=client, guard=RateGuard(), data=DATA)
+
+    return asyncio.run(run()), sent
+
+
+RING = {"category": "ring", "stats": ["+60 to maximum Life", "+30% to Lightning Resistance"]}
+
+
+def test_thousands_of_matches_are_not_the_price_of_an_item():
+    out, _ = _priced(RING, [4000], price_check)
+    assert out["reliability"]["too_broad"] is True and "Too broad" in out["summary"]
+    # Every copy of a unique, or thousands of items at least as good, do say what the item costs
+    assert "too_broad" not in _priced({"item_name": "Greentusk"}, [4000], price_check)[0]["reliability"]
+    assert "too_broad" not in _priced(RING, [4000])[0]["reliability"]
+
+
+def test_an_item_with_enough_equals_for_sale_takes_one_search():
+    out, sent = _priced(RING, [5])
+    assert len(sent) == 1 and "with_fewer_mods" not in out
+    assert out["mods_searched"] == RING["stats"]
+
+
+def test_a_unique_is_compared_with_any_copy_too():
+    out, sent = _priced({"item_name": "Greentusk", "stats": RING["stats"][:1]}, [700, 2600])
+    assert out["total"] == 700 and out["with_fewer_mods"]["total"] == 2600
+    assert out["with_fewer_mods"]["mods_searched"] == [] and not sent[1]["stats"]
+
+
+def test_an_item_without_equals_is_searched_again_by_its_best_mods():
+    out, sent = _priced(RING, [1, 80])
+    assert out["total"] == 1
+    assert out["with_fewer_mods"]["mods_searched"] == ["+60 to maximum Life"] and out["with_fewer_mods"]["total"] == 80
+    assert len(sent[1]["stats"][0]["filters"]) == 1
+
+
+def test_a_mod_the_trade_site_does_not_know_does_not_stop_the_price():
+    out, sent = _priced({**RING, "stats": [*RING["stats"], "Feral 12"]}, [9])
+    assert out["total"] == 9 and out["mods_left_out"] == ["Feral 12"]
+    assert len(sent) == 1
+    # A unique still has its name
+    out, sent = _priced({"item_name": "Greentusk", "stats": ["Feral 12"]}, [9])
+    assert out["total"] == 9 and len(sent) == 1
+
+
+def test_a_cached_broad_search_does_not_pass_its_warning_on_to_an_item():
+    guard = RateGuard()
+
+    def check(spec, **kwargs):
+        return price_check(spec, **{**kwargs, "guard": guard})
+
+    assert "too_broad" in _priced(RING, [4000], check)[0]["reliability"]
+    assert "too_broad" not in _priced({**RING, "similar": True}, [4000], check)[0]["reliability"]

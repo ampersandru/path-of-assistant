@@ -36,12 +36,14 @@ from app.item_parser import (
     split_typed_text,
 )
 from app.item_translate import english_text_for_metrics, translate_item_offline
+from app.item_value import price_arguments, price_spec
 from app.passive_respec import MAX_POINTS, remember_for_chat, take_chat_result
 from app.passive_tree import get_passive_tree
 from app.pob_parser import passives_in_use, weapon_set_node_ids
 from app.sessions import session_store
 from app.squire import format_squire_context
 from app.tools.trade import cached_league
+from app.tools.trade_price import price_check_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -124,7 +126,7 @@ You have FULL multi-turn tool access — NEVER guess or say "I don't have data" 
    - `trade-link [--category "Two-Handed Sword"] [--rarity rare] [--name "<unique or base>"] [--stat "+80 to maximum Life" ...] [--must-stat "+30% to Cold Resistance" ...] [--min-matches 3] [--min-pdps 450] [--max-level <char level>] [--max-price 5 --currency exalted]` → A search on the official trade site with the filters applied. Whenever you recommend buying or upgrading an item, give its `url`; never write a trade link yourself. (`--stat "pseudo:total maximum Life 60"` searches a total.)
      - An upgrade needs three things: the 3-4 mods you recommend as `--stat`; `--min-matches` one lower than their number (items with all of them are rare); and `--must-stat` for the one or two mods the item is useless without: the resistance the character lacks most, the Spirit one more reservation needs, a skill level the build is based on. `--min-matches` counts the `--stat` mods only. Give every mod, `--must-stat` too, a number a normal item can have: without one the search also finds its worst roll.
      - `--id <PoB2 build id> --slot "<PoB2 slot, e.g. Ring 1, Weapon 2, Boots>"` makes a PoB2-weighted search instead: the site ranks items by how much each mod improves THIS build. Only as a SECOND link after the ordinary one. Give a mod for a breakpoint (e.g. +25 to Spirit) here too as `--must-stat`, and a budget in both links, because the best sums are the most expensive items.
-   - `trade-price <same filters as trade-link>` → Live price check on the trade site (opt-in, off by default), when the user asks what something costs or is worth. Only for the items the answer depends on: at most 3 in one answer unless the user asks for more, and `trade-link` for the rest. Run the checks straight after each other, without a `sleep` or a retry loop: the tool itself refuses a check that comes too soon.
+   - `trade-price <same filters as trade-link>` → Live price check on the trade site (opt-in, off by default), when the user asks what something costs or is worth. For an item the user HAS, use the arguments of the PRICE SEARCH block as they are; without that block, `--similar` with `--status securable`, the same `--base` and `--corrupted`, and EVERY mod of the item as `--stat`, the most valuable first, each about 10% below its roll (a unique's as rolled). One or two of its mods would give the price of the worst item that has them. Only for the items the answer depends on: at most 3 in one answer unless the user asks for more, and `trade-link` for the rest. Run the checks straight after each other, without a `sleep` or a retry loop: the tool itself refuses a check that comes too soon.
    - For both trade tools: write `--category`, `--name` and `--stat` in **English** PoE 2 terms whatever language the user writes in (exact lines copied from the game client work as they are, in any client language). Do not add filters the user did not ask for (no rarity, level or price they did not mention); if you do add a sensible default, say so in one line.
 
 2. **Live Web Search (`{search_tool}` & `{fetch_tool}`)**:
@@ -3399,6 +3401,9 @@ def _format_not_calculated_block(item_texts: list[str]) -> str:
     )
 
 
+# More price checks than this do not fit into one answer
+_MAX_PRICE_SEARCHES = 3
+
 _ITEM_VALUE_NOTE = (
     "`item_value` is about OTHER builds: `tier` comes from PoB2's mod data (1 is best), while `verdict` and `fits` "
     "are a rule of thumb, not a price. Use it when the user asks whether to keep or sell the item. "
@@ -3420,6 +3425,28 @@ def _format_item_value_block(comparisons: list[dict[str, Any]]) -> str:
         + "The user sees this on a card above your answer.\n```json\n"
         + json.dumps(items, indent=2, ensure_ascii=False)
         + "\n```"
+    )
+
+
+def _format_price_block(item_texts: list[str]) -> str:
+    """The price search for each pasted item, ready to run ("" for a gem, currency...)."""
+    from app.pob_engine import pob_engine
+
+    lines = []
+    for text in item_texts[:_MAX_PRICE_SEARCHES]:
+        english = _parse_items_for_chat(text)[0].get("english_text") or text
+        parsed = parse_poe2_items(english)[0]
+        item = pob_engine.item_mods(english)
+        spec = price_spec(item, parsed) if item else None
+        if arguments := price_arguments(spec) if spec else "":
+            lines.append(f"- {parsed.get('name') or parsed.get('base_type')}: `trade-price {arguments}`")
+    if not lines:
+        return ""
+    return (
+        "### PRICE SEARCH FOR THE PASTED ITEM\n"
+        "Only when the user asks what the item is worth, now or later in this chat: run `trade-price` with exactly these "
+        "arguments. They ask for items at least as good, with every mod that matters. Do not drop or change any of them.\n"
+        + "\n".join(lines)
     )
 
 
@@ -3806,6 +3833,13 @@ async def _answer_chat_turn(
         if not_calculated and loaded_build:
             precomputed_blocks.append(not_calculated)
 
+    price_block = ""
+    if item_texts and price_check_enabled():
+        try:
+            price_block = await asyncio.to_thread(_format_price_block, item_texts)
+        except Exception:  # noqa: BLE001 - the answer works without it
+            logger.warning("Could not prepare a price search for the pasted item", exc_info=True)
+
     parsed_items: list[dict[str, Any]] = []
     if is_poe_item_text(latest_user_text):
         parsed_items.extend(_parse_items_for_chat(latest_user_text))
@@ -3984,6 +4018,8 @@ async def _answer_chat_turn(
             """The shared data plus the instructions that depend on what this provider can run and see."""
             http = for_provider == "ollama"  # no shell for scripts/poe2_tool.py, no file reading tool
             blocks = list(precomputed_blocks)
+            if price_block and not http:  # arguments for a shell command
+                blocks.append(price_block)
             if equip_tool_offered and session_id and not http:
                 blocks.append(_format_equip_tool_block(session_id, api_base_url))
             if respec_tool_offered:

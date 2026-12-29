@@ -59,6 +59,10 @@ _RULES: dict[str, _Rules] = {
     ),
     "trade-price": (
         *_TRADE,
+        ("mods_searched", "The first search asked for items at least as good as this one in every mod of `mods_searched`, so what its few cheapest listings ask is the most this item sells for: take the price from them, not from the median. A listing with a further strong mod is better than the item and asks more than it is worth. Name what was compared in one line, and any `mods_left_out`."),
+        ("with_fewer_mods", "`with_fewer_mods` is a second search. For a unique it is any copy: when copies as good as this one ask clearly more, the roll is worth that, so price it by the first search and say which roll it is. For any other item it asked for the best mods only, because hardly any item as good is for sale: those items are WORSE, so find the ones closest to this item by their `mods`, never take the cheapest as its price, give a range, say that it is uncertain, and advise to start high and lower the price."),
+        ("mods", "Each listing in `cheapest` comes with its `mods`: read them before you name a price, and go by the listings that are really like the item the user means."),
+        ("too_broad", "`reliability.too_broad`: these are the worst of thousands of items. Never give this as the price of an item the user has: run it again with `--similar` and all mods of that item."),
         ("cheapest_price", "`cheapest_price` is the cheapest listing in its own currency; `price` is the median asking price among the ~20 cheapest listings, not a market price. Mention the `disclosure` once per conversation, and pass on the caveats in `summary` whenever `reliability.low_confidence`, `reliability.partial` or `reliability.mixed_currency` is true."),
     ),
 }

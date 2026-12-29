@@ -88,7 +88,7 @@ from app.squire import (
     validate_squire_skills,
 )
 from app.tools.trade import build_trade_search_link
-from app.tools.trade_price import price_check, price_check_enabled
+from app.tools.trade_price import price_check_enabled, price_similar
 from app.updater import (
     apply_update,
     cancel_update_on_close,
@@ -1521,7 +1521,7 @@ async def overlay_compare_item_endpoint(req: OverlayCompareRequest):
 async def overlay_item_price_endpoint(req: ItemPriceRequest):
     """Live asking prices of items like the copied one. Runs on a click only, never on Ctrl+C.
 
-    ``price_check`` keeps the rate limits; its result or ``{"error", "message"}`` is passed on.
+    ``price_similar`` keeps the rate limits; its result or ``{"error", "message"}`` is passed on.
     """
     if not price_check_enabled():
         return {"error": "price_check_disabled", "message": "The live price check is off. Turn it on in Settings."}
@@ -1534,7 +1534,12 @@ async def overlay_item_price_endpoint(req: ItemPriceRequest):
     spec = price_spec(item, parse_single_item(text)) if item else None
     if not spec:
         return {"error": "nothing_to_search", "message": "No mods of this item are worth a price search."}
-    return await price_check(spec)
+    result = await price_similar(spec)
+    fewer = result.pop("with_fewer_mods", None) or {}
+    if not result.get("price") and fewer.get("price"):
+        # Nothing as good is for sale: worse items are all there is, and the card says that it is unsure
+        return {**fewer, "reliability": {**fewer["reliability"], "low_confidence": True}}
+    return result
 
 
 # How long a chat answer waits for the AI translation of an item the game text table does not cover

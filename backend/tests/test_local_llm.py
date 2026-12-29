@@ -481,7 +481,7 @@ def test_openai_endpoint_settings_persist_and_validate(monkeypatch, tmp_path):
 _PLAN = {"ok": True, "remove": [{"id": "1", "name": "N1"}], "add": [], "summary": "refund 1"}
 
 
-def _build_turn(monkeypatch, tmp_path, script, *, text="hi", images=None, saved=None, **config):
+def _build_turn(monkeypatch, tmp_path, script, *, text="hi", images=None, saved=None, compare_items=None, **config):
     """One chat turn with a loaded PoB2 build; ``script[provider]`` holds the events that provider sends."""
     from app.sessions import SessionStore
 
@@ -502,7 +502,7 @@ def _build_turn(monkeypatch, tmp_path, script, *, text="hi", images=None, saved=
     async def run():
         return [e async for e in agent.stream_poe2_chat(
             history=[{"role": "user", "content": text}], session_id=sid, api_base_url="http://127.0.0.1:8793",
-            loaded_build={**build, "items": []}, images=images,
+            loaded_build={**build, "items": []}, images=images, compare_items=compare_items,
         )]
 
     agent._quota_cooldowns.clear()
@@ -568,3 +568,18 @@ def test_local_model_is_told_whether_it_sees_the_screenshot(monkeypatch, tmp_pat
         images=["x"], saved=["C:/tmp/shot.png"],
     )
     assert expected in prompts["ollama"] and "file reading tool" not in prompts["ollama"]
+
+
+@pytest.mark.parametrize("provider", ["claude", "ollama"])
+def test_price_search_command_goes_only_to_providers_with_a_shell(monkeypatch, tmp_path, provider):
+    item = "Item Class: Rings\nRarity: Rare\nDoom Loop\nSapphire Ring\n--------\nItem Level: 80\n--------\n+40 to maximum Life"
+    monkeypatch.setattr(agent, "price_check_enabled", lambda: True)
+    monkeypatch.setattr(agent, "_format_price_block", lambda _texts: "### PRICE SEARCH FOR THE PASTED ITEM")
+
+    async def compare(_texts):
+        return []
+
+    prompts, _, _ = _build_turn(
+        monkeypatch, tmp_path, {provider: _answered()}, text=item, compare_items=compare, cli_provider=provider
+    )
+    assert ("### PRICE SEARCH FOR THE PASTED ITEM" in prompts[provider]) is (provider == "claude")
