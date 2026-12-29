@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
 import hashlib
 import html
 import logging
@@ -90,6 +91,8 @@ def _calculated_weapon_set(
     return next((n for n in (1, 2, 3) if allowed[n]), selected)
 
 
+# Source URL of a build imported from a saved PoB2 file, followed by the file's name without ".xml"
+LOCAL_BUILD_SCHEME = "pob2-local://"
 ALLOWED_POB_HOSTS = {"pobb.in", "pastebin.com"}
 MAX_POB_LINK_RESPONSE_BYTES = 2_000_000
 
@@ -172,9 +175,7 @@ def decode_pob_xml(raw_code: str) -> str:
         if decompressor.unconsumed_tail:
             raise ValueError("The PoB2 code is too large and was rejected.")
         return xml_bytes.decode("utf-8", errors="replace")
-    except ValueError:
-        raise
-    except Exception as exc:
+    except (binascii.Error, zlib.error) as exc:
         raise ValueError(f"Invalid Path of Building 2 code: {exc}") from exc
 
 
@@ -1241,7 +1242,7 @@ async def import_local_pob2_xml(file_path: str | None = None, prefer_skill: str 
         chosen = match
 
     xml_text = Path(chosen["path"]).read_text(encoding="utf-8", errors="replace")
-    xml_text, parsed = await asyncio.to_thread(_parse_import, xml_text, f"pob2-local://{chosen['name']}", prefer_skill)
+    xml_text, parsed = await asyncio.to_thread(_parse_import, xml_text, f"{LOCAL_BUILD_SCHEME}{chosen['name']}", prefer_skill)
     parsed["local_file"] = chosen["path"]
     # Snapshot the XML so PoB2 calcs match this import even after the file is re-saved
     parsed["pob_xml_path"] = cache_build_xml(xml_text)
@@ -1312,6 +1313,18 @@ async def rebuild_build_from_xml(xml_text: str, previous: dict[str, Any]) -> dic
 
 
 async def import_pob2_build(code_or_url: str) -> dict[str, Any]:
+    """Import a pobb.in / pastebin link, a PoB2 share code, or the ``pob2-local://`` URL of a saved build.
+
+    The UI puts a session's build URL back into the import field, so a local one arrives here too.
+    """
+    local_name = code_or_url.strip()
+    if local_name.startswith(LOCAL_BUILD_SCHEME):
+        local_name = local_name.removeprefix(LOCAL_BUILD_SCHEME)
+        match = next((b for b in find_local_pob2_builds() if b["name"] == local_name), None)
+        if not match:
+            raise ValueError(f"The saved PoB2 build {local_name!r} could not be found.")
+        return await import_local_pob2_xml(file_path=match["path"])
+
     raw_code, source_url = await _resolve_raw_code(code_or_url)
     xml_text, parsed = await asyncio.to_thread(_parse_import, decode_pob_xml(raw_code), source_url)
     parsed["pob_xml_path"] = cache_build_xml(xml_text)
