@@ -356,17 +356,17 @@ export default function SettingsModal({ isOpen, onClose, showUsage = false }: Se
                         <div className="flex items-start justify-between gap-4">
                           <div>
                             <div className="text-xs font-semibold text-[#f3e9dc]">
-                              Vision on selected model
+                              {t("ollama.vision_title")}
                             </div>
                             <p className="mt-0.5 text-[11px] text-[#9c8985]">
-                              Send attached screenshots as images. Leave off for text-only models.
+                              {t("ollama.vision_desc")}
                             </p>
                           </div>
                           <button
                             type="button"
                             role="switch"
                             aria-checked={settings.openai_endpoint.vision_enabled}
-                            aria-label="Vision on selected model"
+                            aria-label={t("ollama.vision_title")}
                             disabled={saving}
                             onClick={() =>
                               void save(() => setOllamaVision(!settings.openai_endpoint!.vision_enabled))
@@ -392,10 +392,10 @@ export default function SettingsModal({ isOpen, onClose, showUsage = false }: Se
                               htmlFor="ollama-num-ctx"
                               className="text-xs font-semibold text-[#f3e9dc]"
                             >
-                              Max context window (tokens)
+                              {t("ollama.num_ctx_title")}
                             </label>
                             <p className="mt-0.5 text-[11px] text-[#9c8985]">
-                              Warns to start a new chat when prompt usage nears this limit.
+                              {t("ollama.num_ctx_desc")}
                             </p>
                           </div>
                           <div className="flex shrink-0 items-center gap-1.5">
@@ -425,7 +425,7 @@ export default function SettingsModal({ isOpen, onClose, showUsage = false }: Se
                               }}
                               className="rounded border border-[#dfba78] bg-[#6e4a1f] px-2.5 py-1 text-xs font-semibold text-[#f3e9dc] transition hover:bg-[#845a27] disabled:opacity-50"
                             >
-                              Save
+                              {t("apikey.save")}
                             </button>
                           </div>
                         </div>

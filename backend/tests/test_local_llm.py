@@ -406,20 +406,20 @@ def test_vision_message_encoding(tmp_path):
     assert isinstance(ollama_msg["images"], list) and len(ollama_msg["images"]) == 1
 
 
-def test_context_near_max_warning(monkeypatch):
+def test_context_near_max_warning_uses_last_round_not_sum(monkeypatch):
     settings = Settings(_env_file=None, cli_provider="ollama", ollama_num_ctx=10000)
     monkeypatch.setattr(agent, "get_settings", lambda: settings)
     monkeypatch.setattr(app_settings, "get_settings", lambda: settings)
     monkeypatch.setattr(trade_price, "price_check_enabled", lambda: False)
 
-    async def _run_with_input_tokens(input_tokens: int) -> str:
+    async def _run_with_usage(usage: dict[str, int]) -> str:
         async def _fake_turn(*_a, **_kw):
             yield {"type": "token", "text": "Answer."}
             yield {
                 "type": "_turn_result",
                 "conversation_id": "",
                 "response": "Answer.",
-                "usage": {"input_tokens": input_tokens, "output_tokens": 20},
+                "usage": usage,
                 "streamed_any_delta": True,
                 "tool_calls": [{"name": "poe2_tree_search", "args": {}, "ok": True}],
             }
@@ -434,13 +434,22 @@ def test_context_near_max_warning(monkeypatch):
             ]
         return "".join(e["text"] for e in events if e["type"] == "token")
 
-    low = asyncio.run(_run_with_input_tokens(5000))
-    assert "new chat" not in low.lower()
+    # 5 rounds of 3k = 15k total, but last round is only 3k -> must NOT warn
+    sum_only = asyncio.run(_run_with_usage({"input_tokens": 15000, "last_input_tokens": 3000, "output_tokens": 20}))
+    assert "new chat" not in sum_only.lower()
 
-    high = asyncio.run(_run_with_input_tokens(8500))
+    # Last round is 8.5k out of 10k -> MUST warn with last round count
+    high = asyncio.run(_run_with_usage({"input_tokens": 20000, "last_input_tokens": 8500, "output_tokens": 20}))
     assert "new chat" in high.lower()
     assert "8,500 / 10,000" in high
     assert "85%" in high
+
+
+def test_ollama_respec_block_has_no_shell_command():
+    block = agent._format_ollama_respec_tool_block("abc123")
+    assert "poe2_passive_respec" in block
+    assert "abc123" in block
+    assert "scripts/poe2_tool.py" not in block
 
 
 def test_openai_endpoint_settings_persist_and_validate(monkeypatch, tmp_path):

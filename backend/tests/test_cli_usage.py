@@ -127,34 +127,10 @@ def test_usage_endpoints(store):
     body = client.get("/api/usage").json()
     assert body["requests"] == [{"provider": "agy", "model": "m1", "today": 1, "week": 1}]
     assert body["cooldowns"][0]["model"] == "m1"
-    assert body["tokens"]["total_tokens"] == 0
     assert client.delete("/api/usage").json() == {"cleared": True}
     body = client.get("/api/usage").json()
     assert body["requests"] == []
-    assert body["tokens"]["total_tokens"] == 0
     assert len(body["cooldowns"]) == 1  # clearing the history does not forget a real limit
-
-
-def test_token_totals_are_recorded_and_cleared(store):
-    store.record_cli_request("ollama", "qwen3:8b", usage={"input_tokens": 1200, "output_tokens": 300, "cache_read_tokens": 400})
-    store.record_cli_request("ollama", "qwen3:8b", usage={"input_tokens": 800, "output_tokens": 100})
-    totals = store.cli_token_totals()
-    assert totals["input_tokens"] == 2000
-    assert totals["output_tokens"] == 400
-    assert totals["cache_read_tokens"] == 400
-    assert totals["total_tokens"] == 2400
-    assert totals["by_model"] == [
-        {
-            "provider": "ollama",
-            "model": "qwen3:8b",
-            "input_tokens": 2000,
-            "output_tokens": 400,
-            "cache_read_tokens": 400,
-            "total_tokens": 2400,
-        }
-    ]
-    store.clear_cli_requests()
-    assert store.cli_token_totals()["total_tokens"] == 0
 
 
 def _quota(output: str | None = "", error: Exception | None = None):

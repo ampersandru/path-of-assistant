@@ -65,28 +65,9 @@ export async function getAppSettings(): Promise<AppSettings> {
   return res.json();
 }
 
-export interface TokenUsageRow {
-  provider: string;
-  model: string;
-  input_tokens: number;
-  output_tokens: number;
-  cache_read_tokens: number;
-  total_tokens: number;
-}
-
-export interface TokenTotals {
-  input_tokens: number;
-  output_tokens: number;
-  cache_read_tokens: number;
-  total_tokens: number;
-  by_model: TokenUsageRow[];
-}
-
 export interface CliUsage {
   /** Answered requests of the last 7 days */
   requests: { provider: string; model: string; today: number; week: number }[];
-  /** Reported token totals of the last 7 days */
-  tokens?: TokenTotals;
   /** Models whose quota ran out; "estimated" when the CLI did not say when it resets */
   cooldowns: { provider: string; model: string; seconds_left: number; estimated: boolean }[];
   /** When this was read (ms), the moment `seconds_left` counts from */

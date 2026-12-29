@@ -537,7 +537,7 @@ async def run_ollama_turn(
     shown: list[str] = []
     records: list[dict[str, Any]] = []
     seen_calls: set[str] = set()
-    usage: Usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0}
+    usage: Usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "last_input_tokens": 0}
 
     def token(text: str) -> dict[str, Any]:
         shown.append(text)
@@ -560,9 +560,10 @@ async def run_ollama_turn(
         async with httpx.AsyncClient(timeout=timeout, headers=_auth_headers(api_key)) as client:
             for round_number in range(MAX_TOOL_ROUNDS + 1):
                 reply = _Reply()
+                round_usage: Usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0}
                 try:
                     async with contextlib.aclosing(
-                        _stream_reply(client, api, conversation, tools, usage, reply)
+                        _stream_reply(client, api, conversation, tools, round_usage, reply)
                     ) as texts:
                         async for text in texts:
                             yield token(text)
@@ -577,6 +578,12 @@ async def run_ollama_turn(
                         "label": f"{model} does not support native tools — answering with precomputed context...",
                     }
                     continue
+                finally:
+                    usage["input_tokens"] += round_usage["input_tokens"]
+                    usage["output_tokens"] += round_usage["output_tokens"]
+                    usage["cache_read_tokens"] += round_usage["cache_read_tokens"]
+                    if round_usage["input_tokens"] > 0:
+                        usage["last_input_tokens"] = round_usage["input_tokens"]
                 if not reply.calls:
                     break
 

@@ -363,12 +363,8 @@ async def list_models_endpoint(cli: CliProvider):
 
 @app.get("/api/usage")
 async def cli_usage_endpoint():
-    """AI requests made through this app, token totals, and models waiting for their quota to reset."""
-    return {
-        "requests": session_store.cli_request_counts(),
-        "tokens": session_store.cli_token_totals(),
-        "cooldowns": active_quota_cooldowns(),
-    }
+    """AI requests made through this app, and the models waiting for their quota to reset."""
+    return {"requests": session_store.cli_request_counts(), "cooldowns": active_quota_cooldowns()}
 
 
 @app.delete("/api/usage")

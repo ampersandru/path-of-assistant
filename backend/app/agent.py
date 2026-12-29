@@ -225,17 +225,11 @@ def active_quota_cooldowns() -> list[dict[str, Any]]:
     return sorted(active, key=lambda c: c["seconds_left"])
 
 
-def _note_answered_request(provider: str, model: str, usage: dict[str, Any] | None = None) -> None:
-    """Count an answered request (and reported tokens) for the usage panel; the model evidently has quota again."""
+def _note_answered_request(provider: str, model: str) -> None:
+    """Count an answered request for the usage panel; the model evidently has quota again."""
     _quota_cooldowns.pop((provider, model or ""), None)
     try:
-        session_store.record_cli_request(provider, model or "", usage=usage)
-    except TypeError:
-        # Older stubs may accept only (provider, model)
-        try:
-            session_store.record_cli_request(provider, model or "")
-        except Exception:  # statistics must never cost the user their answer
-            logger.warning("Could not record CLI usage", exc_info=True)
+        session_store.record_cli_request(provider, model or "")
     except Exception:  # statistics must never cost the user their answer
         logger.warning("Could not record CLI usage", exc_info=True)
 
@@ -1471,18 +1465,43 @@ _LOCAL_SYSTEM_PROMPT = """You are an expert Path of Exile 2 (PoE 2) build strate
 - {no_working_notes}
 """
 
-_NO_LOOKUP_NOTE = (
-    "\n\n*Note: This answer was not looked up with any PoE 2 tool, so item, gem, or passive names and stats may be inaccurate.*"
-)
+_NO_LOOKUP_NOTES = {
+    "en": "Note: This answer was not looked up with any PoE 2 tool, so item, gem, or passive names and stats may be inaccurate.",
+    "tr": "Not: Bu yanıt herhangi bir PoE 2 aracıyla kontrol edilmedi; eşya, taş veya pasif adları ve değerleri hatalı olabilir.",
+    "de": "Hinweis: Diese Antwort wurde nicht mit einem PoE-2-Tool nachgeschlagen, daher können Gegenstands-, Gemmen- oder Passivnamen und -werte ungenau sein.",
+    "fr": "Remarque : cette réponse n'a pas été vérifiée avec un outil PoE 2 ; les noms et statistiques d'objets, gemmes ou passifs peuvent être inexacts.",
+    "es": "Nota: esta respuesta no se consultó con ninguna herramienta de PoE 2, por lo que los nombres y estadísticas de objetos, gemas o pasivas pueden no ser exactos.",
+    "pt": "Nota: esta resposta não foi consultada com nenhuma ferramenta de PoE 2, então nomes e atributos de itens, gemas ou passivas podem estar incorretos.",
+    "ru": "Примечание: этот ответ не проверялся через инструменты PoE 2, поэтому названия и характеристики предметов, камней и пассивок могут быть неточными.",
+    "ja": "注意: この回答はPoE 2ツールで調べていないため、アイテム・ジェム・パッシブの名前や数値が不正確な場合があります。",
+    "ko": "참고: 이 답변은 PoE 2 도구로 조회하지 않았으므로 아이템, 젬 또는 패시브 이름과 수치가 정확하지 않을 수 있습니다.",
+    "zh-TW": "注意：此回答未使用任何 PoE 2 工具查詢，物品、寶石或天賦的名稱與數值可能不準確。",
+}
+
+_CONTEXT_NEAR_MAX_NOTES = {
+    "en": "Context is nearly full ({used:,} / {max:,} tokens, {pct}%). Consider starting a new chat so older context isn't cut off.",
+    "tr": "Bağlam neredeyse doldu ({used:,} / {max:,} token, %{pct}). Eski bağlamın kesilmemesi için yeni bir sohbet başlatmayı düşün.",
+    "de": "Der Kontext ist fast voll ({used:,} / {max:,} Token, {pct} %). Starte am besten einen neuen Chat, damit älterer Kontext nicht abgeschnitten wird.",
+    "fr": "Le contexte est presque plein ({used:,} / {max:,} jetons, {pct} %). Pensez à démarrer un nouveau chat pour éviter que l'ancien contexte ne soit tronqué.",
+    "es": "El contexto está casi lleno ({used:,} / {max:,} tokens, {pct}%). Considera empezar un chat nuevo para que no se corte el contexto anterior.",
+    "pt": "O contexto está quase cheio ({used:,} / {max:,} tokens, {pct}%). Considere iniciar um novo chat para que o contexto anterior não seja cortado.",
+    "ru": "Контекст почти заполнен ({used:,} / {max:,} токенов, {pct}%). Начните новый чат, чтобы старый контекст не обрезался.",
+    "ja": "コンテキストがほぼ上限です ({used:,} / {max:,} トークン、{pct}%)。古い文脈が切れないよう新しいチャットを始めることをおすすめします。",
+    "ko": "컨텍스트가 거의 가득 찼습니다 ({used:,} / {max:,} 토큰, {pct}%). 이전 맥락이 잘리지 않도록 새 채팅을 시작하는 것이 좋습니다.",
+    "zh-TW": "上下文即將達到上限（{used:,} / {max:,} token，{pct}%）。建議開始新對話，以免較早的內容被截斷。",
+}
+
 CONTEXT_WARNING_RATIO = 0.80
 
 
-def _context_near_max_note(input_tokens: int, num_ctx: int) -> str:
+def _no_lookup_note(lang: str) -> str:
+    return "\n\n*" + _NO_LOOKUP_NOTES.get(lang, _NO_LOOKUP_NOTES["en"]) + "*"
+
+
+def _context_near_max_note(input_tokens: int, num_ctx: int, lang: str) -> str:
     pct = round((input_tokens / num_ctx) * 100)
-    return (
-        f"\n\n*Context is nearly full ({input_tokens:,} / {num_ctx:,} tokens, {pct}%). "
-        "Consider starting a new chat so older context isn't cut off.*"
-    )
+    template = _CONTEXT_NEAR_MAX_NOTES.get(lang, _CONTEXT_NEAR_MAX_NOTES["en"])
+    return "\n\n*" + template.format(used=input_tokens, max=num_ctx, pct=pct) + "*"
 
 
 def _ollama_endpoint() -> tuple[str, str]:
@@ -3052,7 +3071,7 @@ async def _stream_cli_attempt(
             state["usage"] = ev.get("usage") or {}
             if "tool_calls" in ev:
                 state["tool_calls"] = list(ev.get("tool_calls") or [])
-            _note_answered_request(provider, model, usage=state["usage"])
+            _note_answered_request(provider, model)
             for out in token(links.flush()):
                 yield out
             if not ev.get("streamed_any_delta"):
@@ -3544,6 +3563,23 @@ def _equip_tool_wanted(session_id: str | None, latest_user_text: str) -> bool:
         return False
 
 
+def _format_ollama_respec_tool_block(build_id: str) -> str:
+    """Passive respec instructions for the HTTP provider (calls poe2_passive_respec, no shell)."""
+    return (
+        "### PASSIVE RESPEC TOOL (measured by the user's Path of Building 2)\n"
+        "Use `poe2_passive_respec` when the user asks where their next passive points should go for damage or survival, "
+        "which passives are wasted or can be refunded, or how to respec. Not for questions about one named passive or a path to it, "
+        "and do not mention it otherwise.\n"
+        f"- Call `poe2_passive_respec` with `build_id: \"{build_id}\"`, `goal` (`no_loss`, `dps`, or `ehp`), "
+        "`mode` (`next` to spend new points or `respec` to refund and spend again), and `points` (1-"
+        f"{MAX_POINTS}, default 5).\n"
+        "- Report only passives and numbers from the result: `remove`, `add` (in that order), DPS and EHP before and after, "
+        "and what gets lower in `changes`. Relay `no_effect`, `not_calculated`, and `kept_condition_off` faithfully. "
+        "If `ok` is false, relay `message` in the user's language and do not invent numbers.\n"
+        f"- {_NO_WORKING_NOTES}"
+    )
+
+
 def _format_respec_tool_block(session_id: str, api_base_url: str | None) -> str:
     """Prompt block for the passive respec tool, given with every loaded PoB2 build. The model decides, in any language."""
     command = f"{_python_for_shell()} scripts/poe2_tool.py passive-respec --session {session_id}"
@@ -3810,8 +3846,10 @@ async def _answer_chat_turn(
         )
 
     # The one tool that changes the session build: only offered for an explicit "I equipped it"
-    # (or while the overlay shows a comparison for this session).
-    equip_tool_offered = bool(active_session) and _equip_tool_wanted(session_id, latest_user_text)
+    # (or while the overlay shows a comparison for this session). Omitted for the HTTP provider,
+    # which has no shell to run scripts/poe2_tool.py.
+    using_http_provider = first["provider"] == "ollama"
+    equip_tool_offered = (not using_http_provider) and bool(active_session) and _equip_tool_wanted(session_id, latest_user_text)
     build_marker_before = None
     if equip_tool_offered and session_id:
         precomputed_blocks.append(_format_equip_tool_block(session_id, api_base_url))
@@ -3819,7 +3857,11 @@ async def _answer_chat_turn(
 
     respec_tool_offered = bool(active_session and session_id and (loaded_build or {}).get("pob_xml_path"))
     if respec_tool_offered:
-        precomputed_blocks.append(_format_respec_tool_block(session_id, api_base_url))
+        if using_http_provider:
+            build_id = Path(str((loaded_build or {}).get("pob_xml_path") or "")).stem
+            precomputed_blocks.append(_format_ollama_respec_tool_block(build_id))
+        else:
+            precomputed_blocks.append(_format_respec_tool_block(session_id, api_base_url))
         take_chat_result(session_id)  # left over from an answer that was stopped
 
     upload_dir: Path | None = None
@@ -4008,8 +4050,9 @@ async def _answer_chat_turn(
                 if att_provider == "ollama" and not any(
                     tc.get("ok") for tc in (state.get("tool_calls") or [])
                 ):
-                    collected_tokens.append(_NO_LOOKUP_NOTE)
-                    yield {"type": "token", "text": _NO_LOOKUP_NOTE}
+                    note = _no_lookup_note(ui_language())
+                    collected_tokens.append(note)
+                    yield {"type": "token", "text": note}
                 # A trade link the model retyped instead of copying: say so under the answer (as a
                 # token, so the saved message and the streamed one stay identical).
                 bad_trade_urls = _malformed_trade_urls("".join(collected_tokens))
@@ -4025,12 +4068,13 @@ async def _answer_chat_turn(
                 usage_out["input_tokens"] = u.get("input_tokens", 0) or 0
                 usage_out["output_tokens"] = u.get("output_tokens", 0) or 0
                 usage_out["cache_read_input_tokens"] = u.get("cache_read_tokens", 0) or 0
+                last_input_tokens = u.get("last_input_tokens", 0) or 0
                 if (
                     att_provider == "ollama"
                     and settings.ollama_num_ctx > 0
-                    and usage_out["input_tokens"] >= int(settings.ollama_num_ctx * CONTEXT_WARNING_RATIO)
+                    and last_input_tokens >= int(settings.ollama_num_ctx * CONTEXT_WARNING_RATIO)
                 ):
-                    ctx_note = _context_near_max_note(usage_out["input_tokens"], settings.ollama_num_ctx)
+                    ctx_note = _context_near_max_note(last_input_tokens, settings.ollama_num_ctx, ui_language())
                     collected_tokens.append(ctx_note)
                     yield {"type": "token", "text": ctx_note}
                 break

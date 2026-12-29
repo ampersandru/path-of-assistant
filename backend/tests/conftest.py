@@ -6,7 +6,7 @@ def _no_usage_in_real_db(monkeypatch):
     """Fake CLI turns must not count as requests in the user's own sessions.db."""
     from app.sessions import session_store
 
-    monkeypatch.setattr(session_store, "record_cli_request", lambda provider, model, usage=None: None)
+    monkeypatch.setattr(session_store, "record_cli_request", lambda provider, model: None)
 
 
 @pytest.fixture(autouse=True)
