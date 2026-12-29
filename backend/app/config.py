@@ -97,6 +97,7 @@ class Settings(BaseSettings):
     ollama_auto_model: str = "qwen3:8b"
     ollama_deep_model: str = "qwen3:14b"
     ollama_num_ctx: int = 32768
+    ollama_vision_enabled: bool = False
     ollama_timeout_seconds: int = 180
 
     # Optional external services

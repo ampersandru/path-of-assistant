@@ -9,12 +9,15 @@ Streams answers and executes PoE 2 tools in-process (``app.local_llm_tools``).
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import json
 import logging
+import mimetypes
 import time
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -478,6 +481,37 @@ async def _run_calls(
         conversation.append(api.result_message(call, compact_json(result)))
 
 
+def _encode_images_for_api(image_paths: list[str] | None) -> list[tuple[str, str]]:
+    """Read local image files into ``(mime_type, base64_data)`` pairs."""
+    encoded: list[tuple[str, str]] = []
+    for raw in image_paths or []:
+        path = Path(raw)
+        if not path.is_file():
+            continue
+        mime = mimetypes.guess_type(path.name)[0] or "image/png"
+        try:
+            b64 = base64.b64encode(path.read_bytes()).decode("ascii")
+        except OSError as exc:
+            logger.warning("Could not read image %s for vision: %s", path, exc)
+            continue
+        encoded.append((mime, b64))
+    return encoded
+
+
+def _user_message(prompt: str, image_paths: list[str] | None, *, vision_enabled: bool, native_ollama: bool) -> dict[str, Any]:
+    if not vision_enabled or not image_paths:
+        return {"role": "user", "content": prompt}
+    images = _encode_images_for_api(image_paths)
+    if not images:
+        return {"role": "user", "content": prompt}
+    if native_ollama:
+        return {"role": "user", "content": prompt, "images": [b64 for _mime, b64 in images]}
+    parts: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+    for mime, b64 in images:
+        parts.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
+    return {"role": "user", "content": parts}
+
+
 async def run_ollama_turn(
     base_url: str,
     *,
@@ -489,10 +523,16 @@ async def run_ollama_turn(
     use_tools: bool = True,
     num_ctx: int = 32768,
     use_native_ollama: bool = False,
+    image_paths: list[str] | None = None,
+    vision_enabled: bool = False,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Stream one turn from Ollama (native ``/api/chat`` with ``num_ctx``) or any OpenAI-compatible server."""
     api = _OllamaApi(base_url, model, num_ctx) if use_native_ollama else _OpenAiApi(base_url, model)
-    conversation: list[dict[str, Any]] = list(messages) if messages else [{"role": "user", "content": prompt}]
+    conversation: list[dict[str, Any]] = (
+        list(messages)
+        if messages
+        else [_user_message(prompt, image_paths, vision_enabled=vision_enabled, native_ollama=use_native_ollama)]
+    )
     tools = get_local_llm_tools() if use_tools else []
     shown: list[str] = []
     records: list[dict[str, Any]] = []

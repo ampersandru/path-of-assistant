@@ -225,11 +225,17 @@ def active_quota_cooldowns() -> list[dict[str, Any]]:
     return sorted(active, key=lambda c: c["seconds_left"])
 
 
-def _note_answered_request(provider: str, model: str) -> None:
-    """Count an answered request for the usage panel; the model evidently has quota again."""
+def _note_answered_request(provider: str, model: str, usage: dict[str, Any] | None = None) -> None:
+    """Count an answered request (and reported tokens) for the usage panel; the model evidently has quota again."""
     _quota_cooldowns.pop((provider, model or ""), None)
     try:
-        session_store.record_cli_request(provider, model or "")
+        session_store.record_cli_request(provider, model or "", usage=usage)
+    except TypeError:
+        # Older stubs may accept only (provider, model)
+        try:
+            session_store.record_cli_request(provider, model or "")
+        except Exception:  # statistics must never cost the user their answer
+            logger.warning("Could not record CLI usage", exc_info=True)
     except Exception:  # statistics must never cost the user their answer
         logger.warning("Could not record CLI usage", exc_info=True)
 
@@ -1468,6 +1474,15 @@ _LOCAL_SYSTEM_PROMPT = """You are an expert Path of Exile 2 (PoE 2) build strate
 _NO_LOOKUP_NOTE = (
     "\n\n*Note: This answer was not looked up with any PoE 2 tool, so item, gem, or passive names and stats may be inaccurate.*"
 )
+CONTEXT_WARNING_RATIO = 0.80
+
+
+def _context_near_max_note(input_tokens: int, num_ctx: int) -> str:
+    pct = round((input_tokens / num_ctx) * 100)
+    return (
+        f"\n\n*Context is nearly full ({input_tokens:,} / {num_ctx:,} tokens, {pct}%). "
+        "Consider starting a new chat so older context isn't cut off.*"
+    )
 
 
 def _ollama_endpoint() -> tuple[str, str]:
@@ -3037,7 +3052,7 @@ async def _stream_cli_attempt(
             state["usage"] = ev.get("usage") or {}
             if "tool_calls" in ev:
                 state["tool_calls"] = list(ev.get("tool_calls") or [])
-            _note_answered_request(provider, model)
+            _note_answered_request(provider, model, usage=state["usage"])
             for out in token(links.flush()):
                 yield out
             if not ev.get("streamed_any_delta"):
@@ -3072,6 +3087,7 @@ async def _run_ollama_provider_turn(
     prompt: str,
     timeout_seconds: int,
     conversation_id: str | None = None,
+    image_paths: list[str] | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     from app.local_llm import is_ollama_url, run_ollama_turn
 
@@ -3086,6 +3102,8 @@ async def _run_ollama_provider_turn(
         use_tools=True,
         num_ctx=settings.ollama_num_ctx,
         use_native_ollama=is_ollama_url(base_url),
+        image_paths=image_paths,
+        vision_enabled=settings.ollama_vision_enabled,
     ):
         yield ev
 
@@ -3107,6 +3125,7 @@ async def _run_cli_turn(
     }
     if provider == "ollama":
         runner = _run_ollama_provider_turn
+        kwargs["image_paths"] = image_paths
     elif provider == "qwen":
         runner = _run_qwen_turn
     elif provider == "codex":
@@ -4006,6 +4025,14 @@ async def _answer_chat_turn(
                 usage_out["input_tokens"] = u.get("input_tokens", 0) or 0
                 usage_out["output_tokens"] = u.get("output_tokens", 0) or 0
                 usage_out["cache_read_input_tokens"] = u.get("cache_read_tokens", 0) or 0
+                if (
+                    att_provider == "ollama"
+                    and settings.ollama_num_ctx > 0
+                    and usage_out["input_tokens"] >= int(settings.ollama_num_ctx * CONTEXT_WARNING_RATIO)
+                ):
+                    ctx_note = _context_near_max_note(usage_out["input_tokens"], settings.ollama_num_ctx)
+                    collected_tokens.append(ctx_note)
+                    yield {"type": "token", "text": ctx_note}
                 break
 
             error_message = state.get("error") or "Assistant CLI error."

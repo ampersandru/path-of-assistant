@@ -386,3 +386,84 @@ def test_plan_cli_attempts_includes_ollama_without_binary(monkeypatch):
     assert attempts[0]["provider"] == "ollama"
     assert attempts[0]["model"] == "qwen3:8b"
     assert notes == []
+
+
+def test_vision_message_encoding(tmp_path):
+    img = tmp_path / "shot.png"
+    img.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+
+    plain = local_llm._user_message("check this", [str(img)], vision_enabled=False, native_ollama=False)
+    assert plain == {"role": "user", "content": "check this"}
+
+    openai_msg = local_llm._user_message("check this", [str(img)], vision_enabled=True, native_ollama=False)
+    assert isinstance(openai_msg["content"], list)
+    assert openai_msg["content"][0] == {"type": "text", "text": "check this"}
+    assert openai_msg["content"][1]["type"] == "image_url"
+    assert openai_msg["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
+
+    ollama_msg = local_llm._user_message("check this", [str(img)], vision_enabled=True, native_ollama=True)
+    assert ollama_msg["content"] == "check this"
+    assert isinstance(ollama_msg["images"], list) and len(ollama_msg["images"]) == 1
+
+
+def test_context_near_max_warning(monkeypatch):
+    settings = Settings(_env_file=None, cli_provider="ollama", ollama_num_ctx=10000)
+    monkeypatch.setattr(agent, "get_settings", lambda: settings)
+    monkeypatch.setattr(app_settings, "get_settings", lambda: settings)
+    monkeypatch.setattr(trade_price, "price_check_enabled", lambda: False)
+
+    async def _run_with_input_tokens(input_tokens: int) -> str:
+        async def _fake_turn(*_a, **_kw):
+            yield {"type": "token", "text": "Answer."}
+            yield {
+                "type": "_turn_result",
+                "conversation_id": "",
+                "response": "Answer.",
+                "usage": {"input_tokens": input_tokens, "output_tokens": 20},
+                "streamed_any_delta": True,
+                "tool_calls": [{"name": "poe2_tree_search", "args": {}, "ok": True}],
+            }
+
+        with patch.object(agent, "_run_ollama_provider_turn", _fake_turn):
+            events = [
+                ev
+                async for ev in agent.stream_poe2_chat(
+                    [{"role": "user", "content": "Check my tree"}],
+                    session_id=None,
+                )
+            ]
+        return "".join(e["text"] for e in events if e["type"] == "token")
+
+    low = asyncio.run(_run_with_input_tokens(5000))
+    assert "new chat" not in low.lower()
+
+    high = asyncio.run(_run_with_input_tokens(8500))
+    assert "new chat" in high.lower()
+    assert "8,500 / 10,000" in high
+    assert "85%" in high
+
+
+def test_openai_endpoint_settings_persist_and_validate(monkeypatch, tmp_path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(trade_price, "SETTINGS_FILE", tmp_path / "data" / "app_settings.json")
+    s = Settings(_env_file=None, cli_provider="ollama")
+    monkeypatch.setattr(app_settings, "get_settings", lambda: s)
+    app = FastAPI()
+    app.include_router(app_settings.router)
+    client = TestClient(app)
+
+    initial = client.get("/api/settings").json()["openai_endpoint"]
+    assert initial == {"vision_enabled": False, "num_ctx": 32768}
+
+    updated = client.put(
+        "/api/settings",
+        json={"ollama_vision_enabled": True, "ollama_num_ctx": 65536},
+    ).json()["openai_endpoint"]
+    assert updated == {"vision_enabled": True, "num_ctx": 65536}
+    assert s.ollama_vision_enabled is True
+    assert s.ollama_num_ctx == 65536
+
+    # Reject out-of-range context window
+    assert client.put("/api/settings", json={"ollama_num_ctx": 512}).status_code == 422

@@ -73,7 +73,20 @@ export default function CliUsagePanel({ clis, labelOf, scrollIntoView }: CliUsag
     setClearing(true);
     try {
       await clearCliUsage();
-      setUsage((prev) => prev && { ...prev, requests: [] });
+      setUsage(
+        (prev) =>
+          prev && {
+            ...prev,
+            requests: [],
+            tokens: {
+              input_tokens: 0,
+              output_tokens: 0,
+              cache_read_tokens: 0,
+              total_tokens: 0,
+              by_model: [],
+            },
+          },
+      );
     } catch {
       setFailed(true);
     } finally {
@@ -177,6 +190,23 @@ export default function CliUsagePanel({ clis, labelOf, scrollIntoView }: CliUsag
                   ))}
                 </tbody>
               </table>
+              {usage.tokens && usage.tokens.total_tokens > 0 && (
+                <div className="mt-3 border-t border-[#2a1618] pt-2.5 text-xs text-[#f3e9dc]">
+                  <div className="flex items-center justify-between gap-3 tabular-nums">
+                    <span className="font-semibold">Total tokens (7d)</span>
+                    <span className="font-semibold text-[#dfba78]">
+                      {usage.tokens.total_tokens.toLocaleString(lang)}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] tabular-nums text-[#9c8985]">
+                    {usage.tokens.input_tokens.toLocaleString(lang)} in ·{" "}
+                    {usage.tokens.output_tokens.toLocaleString(lang)} out
+                    {usage.tokens.cache_read_tokens > 0
+                      ? ` · ${usage.tokens.cache_read_tokens.toLocaleString(lang)} cached`
+                      : ""}
+                  </p>
+                </div>
+              )}
               <button
                 type="button"
                 disabled={clearing}

@@ -133,18 +133,39 @@ class SessionStore:
                 "CREATE TABLE IF NOT EXISTS item_ratings "
                 "(key TEXT PRIMARY KEY, ratings_json TEXT NOT NULL)"
             )
-            # One row per answered AI request. No token counts: the CLIs report them in ways that
-            # cannot be added up (agy per conversation, some without cached input, some not at all).
+            # One row per answered AI request.
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS cli_requests "
                 "(created_at REAL NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL)"
             )
+            # Token totals per answered request when a provider reports usage.
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS cli_tokens ("
+                "created_at REAL NOT NULL, "
+                "provider TEXT NOT NULL, "
+                "model TEXT NOT NULL, "
+                "input_tokens INTEGER NOT NULL DEFAULT 0, "
+                "output_tokens INTEGER NOT NULL DEFAULT 0, "
+                "cache_read_tokens INTEGER NOT NULL DEFAULT 0"
+                ")"
+            )
 
-    def record_cli_request(self, provider: str, model: str) -> None:
+    def record_cli_request(self, provider: str, model: str, usage: dict[str, Any] | None = None) -> None:
         now = time.time()
+        cutoff = now - CLI_USAGE_WINDOW_S
         with self._connect() as conn:
-            conn.execute("DELETE FROM cli_requests WHERE created_at < ?", (now - CLI_USAGE_WINDOW_S,))
+            conn.execute("DELETE FROM cli_requests WHERE created_at < ?", (cutoff,))
             conn.execute("INSERT INTO cli_requests VALUES (?, ?, ?)", (now, provider, model))
+            if isinstance(usage, dict):
+                inp = max(0, int(usage.get("input_tokens") or 0))
+                out = max(0, int(usage.get("output_tokens") or 0))
+                cached = max(0, int(usage.get("cache_read_tokens") or 0))
+                if inp or out or cached:
+                    conn.execute("DELETE FROM cli_tokens WHERE created_at < ?", (cutoff,))
+                    conn.execute(
+                        "INSERT INTO cli_tokens VALUES (?, ?, ?, ?, ?, ?)",
+                        (now, provider, model, inp, out, cached),
+                    )
 
     def cli_request_counts(self) -> list[dict[str, Any]]:
         """Answered requests per CLI and model, today (local time) and in the last 7 days."""
@@ -158,9 +179,53 @@ class SessionStore:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def cli_token_totals(self) -> dict[str, Any]:
+        """Reported token totals for the last 7 days, overall and per provider/model."""
+        cutoff = time.time() - CLI_USAGE_WINDOW_S
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT provider, model, "
+                "SUM(input_tokens) AS input_tokens, "
+                "SUM(output_tokens) AS output_tokens, "
+                "SUM(cache_read_tokens) AS cache_read_tokens "
+                "FROM cli_tokens WHERE created_at >= ? "
+                "GROUP BY provider, model "
+                "ORDER BY (SUM(input_tokens) + SUM(output_tokens)) DESC, provider, model",
+                (cutoff,),
+            ).fetchall()
+        by_model: list[dict[str, Any]] = []
+        total_in = 0
+        total_out = 0
+        total_cache = 0
+        for row in rows:
+            inp = int(row["input_tokens"] or 0)
+            out = int(row["output_tokens"] or 0)
+            cached = int(row["cache_read_tokens"] or 0)
+            total_in += inp
+            total_out += out
+            total_cache += cached
+            by_model.append(
+                {
+                    "provider": row["provider"],
+                    "model": row["model"],
+                    "input_tokens": inp,
+                    "output_tokens": out,
+                    "cache_read_tokens": cached,
+                    "total_tokens": inp + out,
+                }
+            )
+        return {
+            "input_tokens": total_in,
+            "output_tokens": total_out,
+            "cache_read_tokens": total_cache,
+            "total_tokens": total_in + total_out,
+            "by_model": by_model,
+        }
+
     def clear_cli_requests(self) -> None:
         with self._connect() as conn:
             conn.execute("DELETE FROM cli_requests")
+            conn.execute("DELETE FROM cli_tokens")
 
     def _row_to_session(
         self,
