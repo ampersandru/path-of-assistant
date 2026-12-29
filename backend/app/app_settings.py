@@ -48,6 +48,7 @@ CLI_LABELS = {
     "qwen": "Qwen Code",
     "amp": "Amp",
     "goose": "Goose",
+    "ollama": "Ollama / OpenAI-compatible",
 }
 _MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+\[\]-]{0,119}")
 
@@ -98,6 +99,8 @@ def apply_saved_cli_choices() -> None:
 
 
 def _cli_installed(provider: str) -> bool:
+    if provider == "ollama":
+        return True
     return bool(shutil.which(get_settings().cli_bin_for(provider)))
 
 

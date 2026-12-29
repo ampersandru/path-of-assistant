@@ -23,7 +23,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from app import build_mechanics, short_links, stash_reader
 from app.app_settings import ui_language
-from app.cli_api_keys import api_key_args, api_key_env
+from app.cli_api_keys import api_key_args, api_key_env, saved_api_keys
 from app.cli_models import find_substitute, usable_model
 from app.config import get_settings
 from app.item_compare import apply_english_metrics, character_unavailable, infer_candidate_slots
@@ -266,7 +266,7 @@ def _plan_cli_attempts(
             {
                 "provider": provider,
                 "cli_bin": cli_bin,
-                "bin_path": shutil.which(cli_bin),
+                "bin_path": "http" if provider == "ollama" else shutil.which(cli_bin),
                 "model": model,
                 "route_reason": route_reason,
             }
@@ -1445,7 +1445,46 @@ def _today_line() -> str:
     return f"Today is {time.strftime('%Y-%m-%d')}." + (f" The current trade league is {league}." if league else "")
 
 
+_LOCAL_SYSTEM_PROMPT = """You are an expert Path of Exile 2 (PoE 2) build strategist, mechanics specialist, and gear advisor.
+
+{today}
+
+## Core Rule: Never Guess — Search First
+- **NEVER guess, invent, or rely on memory for PoE 2 item names, gem names, support gem names, passive node names, or their stats and numbers.**
+- Always search first with the tool that fits before naming or describing anything that is not already explicitly written in the build context:
+  - Items & uniques: `poe2_query_items` or `poe2_wiki_search` / `poe2_wiki_page`
+  - Active skills & support gems: `poe2_search_gems` or `poe2_query_skills`
+  - Passive nodes & pathing: `poe2_tree_search`, `poe2_tree_path`, `poe2_tree_nearby`
+  - Mechanics & interactions: `poe2_wiki_search` / `poe2_wiki_page`
+  - Exact PoB2 numbers for a loaded build: `poe2_support_gems`, `poe2_try_skill`, `poe2_spirit_skills`, `poe2_try_item`, `poe2_runes`, `poe2_build_check`, `poe2_slot_mods`, `poe2_passive_respec`
+  - Trade links: `poe2_trade_search_link` (never invent or retype a trade URL)
+- If a tool fails or returns no match, say so plainly instead of making up a name or stat.
+- Never confuse PoE 1 with PoE 2 mechanics.
+- Always trust PoB2 calculated numbers and tool results over mental math.
+- {sources_rule}
+- {no_working_notes}
+"""
+
+_NO_LOOKUP_NOTE = (
+    "\n\n*Note: This answer was not looked up with any PoE 2 tool, so item, gem, or passive names and stats may be inaccurate.*"
+)
+
+
+def _ollama_endpoint() -> tuple[str, str]:
+    settings = get_settings()
+    saved = saved_api_keys().get("ollama") or {}
+    base_url = saved.get("base_url") or settings.ollama_base_url or "http://127.0.0.1:11434/v1"
+    api_key = saved.get("key") or settings.ollama_api_key or ""
+    return base_url, api_key
+
+
 def _build_system_prompt(sources_mode: str, provider: str = "agy") -> str:
+    if provider == "ollama":
+        return _LOCAL_SYSTEM_PROMPT.format(
+            today=_today_line(),
+            sources_rule=_sources_rule(sources_mode),
+            no_working_notes=_NO_WORKING_NOTES,
+        ).strip()
     return BASE_SYSTEM_PROMPT.format(
         python_exe=_python_for_shell(),
         no_working_notes=_NO_WORKING_NOTES,
@@ -2996,6 +3035,8 @@ async def _stream_cli_attempt(
             full_resp_text = short_links.expand(ev.get("response") or "")
             state["response"] = full_resp_text
             state["usage"] = ev.get("usage") or {}
+            if "tool_calls" in ev:
+                state["tool_calls"] = list(ev.get("tool_calls") or [])
             _note_answered_request(provider, model)
             for out in token(links.flush()):
                 yield out
@@ -3025,6 +3066,30 @@ async def _stream_cli_attempt(
                 yield ev
 
 
+async def _run_ollama_provider_turn(
+    _bin_path: str,
+    model: str,
+    prompt: str,
+    timeout_seconds: int,
+    conversation_id: str | None = None,
+) -> AsyncGenerator[dict[str, Any], None]:
+    from app.local_llm import is_ollama_url, run_ollama_turn
+
+    settings = get_settings()
+    base_url, api_key = _ollama_endpoint()
+    async for ev in run_ollama_turn(
+        base_url,
+        model=model,
+        prompt=prompt,
+        api_key=api_key,
+        timeout_seconds=timeout_seconds,
+        use_tools=True,
+        num_ctx=settings.ollama_num_ctx,
+        use_native_ollama=is_ollama_url(base_url),
+    ):
+        yield ev
+
+
 async def _run_cli_turn(
     provider: str,
     bin_path: str,
@@ -3040,7 +3105,9 @@ async def _run_cli_turn(
         "timeout_seconds": timeout_seconds,
         "conversation_id": conversation_id,
     }
-    if provider == "qwen":
+    if provider == "ollama":
+        runner = _run_ollama_provider_turn
+    elif provider == "qwen":
         runner = _run_qwen_turn
     elif provider == "codex":
         runner = _run_codex_turn
@@ -3917,6 +3984,13 @@ async def _answer_chat_turn(
 
             if state.get("ok"):
                 turn_succeeded = True
+                # Local / OpenAI-compatible models that answer without a successful tool lookup
+                # can invent item, gem, or passive names and stats — flag it plainly.
+                if att_provider == "ollama" and not any(
+                    tc.get("ok") for tc in (state.get("tool_calls") or [])
+                ):
+                    collected_tokens.append(_NO_LOOKUP_NOTE)
+                    yield {"type": "token", "text": _NO_LOOKUP_NOTE}
                 # A trade link the model retyped instead of copying: say so under the answer (as a
                 # token, so the saved message and the streamed one stay identical).
                 bad_trade_urls = _malformed_trade_urls("".join(collected_tokens))
